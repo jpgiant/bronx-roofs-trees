@@ -66,7 +66,9 @@ def init(db: Db) -> dict:
     """Create database, extension and schemas; return server and extension versions."""
     created = create_database(db)
     with connect(db) as con:
-        run_sql_file(con, SQL_DIR / "00_init.sql")
+        # setup scripts 00-09 in order
+        for path in sorted(SQL_DIR.glob("0[0-9]_*.sql")):
+            run_sql_file(con, path)
         con.commit()
         info = versions(con)
     info["created"] = created
@@ -91,7 +93,7 @@ def versions(con: psycopg.Connection) -> dict:
     return {
         "postgres": row[0],
         "postgis": row[1],
-        "proj": row[2],
+        "proj": row[2].split()[0],  # version only, without PROJ settings
         "schemas": schemas,
         "srid_6538": bool(srid),
     }

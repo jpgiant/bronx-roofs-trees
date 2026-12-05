@@ -19,6 +19,30 @@ resolution_m  = 0.5       # DTM, DSM and CHM cell size
 tile_buffer_m = 20        # margin read around each LiDAR tile, clipped after
 canopy_min_m  = 2.0       # CHM height counted as canopy
 
+[paths]
+data_dir = "data"         # relative to the repo root, or an absolute path
+
+[sources]
+user_agent  = "rooftree/0.1"
+boroughs    = "https://data.cityofnewyork.us/resource/gthc-hcne.geojson"
+# NOAA Digital Coast copy of the 2017 NYC survey (dataset 9306): COPC LAZ on AWS S3,
+# UTM 18N metres, NAVD88 (GEOID18) metres
+lidar_index = "https://noaa-nos-coastal-lidar-pds.s3.amazonaws.com/laz/geoid18/9306/tileindex_2017_nyc_topobathy_m9306.gpkg"
+buildings   = "https://services6.arcgis.com/yG5s3afENB5iO9fj/arcgis/rest/services/BUILDING_view/FeatureServer/0"
+trees       = "https://data.cityofnewyork.us/resource/hn5i-inap.json"
+hvi         = "https://data.cityofnewyork.us/resource/4mhf-duep.json"
+tracts      = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/Tracts_Blocks/MapServer/10"
+zcta        = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/PUMA_TAD_TAZ_UGA_ZCTA/MapServer/1"
+acs_api     = "https://api.census.gov/data"
+acs_year    = 2024                                  # ACS 5-year release
+acs_vars    = ["B19013_001E", "B01003_001E"]        # median household income, population
+stac_api    = "https://planetarycomputer.microsoft.com/api/stac/v1"
+
+[lidar]
+survey       = "2017 NYC Topobathy Lidar (NOAA 9306)"
+min_free_gb  = 20         # stop downloads below this free space
+workers      = 8          # parallel tile downloads
+
 [r2]
 # Keys come from R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY.
 bucket     = "eo-portfolio"

@@ -10,6 +10,9 @@ import psycopg
 from rooftree import db
 from rooftree.config import load_dotenv, load_settings
 
+# kept here so `--help` works without importing geopandas
+INGEST_STEPS = ["boundary", "tiles", "buildings", "trees", "tracts", "hvi", "weather", "naip"]
+
 
 def _conn_error(e: Exception) -> int:
     print(f"cannot connect to PostgreSQL: {e}".strip(), file=sys.stderr)
@@ -51,6 +54,36 @@ def cmd_db_info(args, settings) -> int:
     return 0
 
 
+def cmd_ingest(args, settings) -> int:
+    from rooftree import ingest
+
+    try:
+        ingest.run(settings, args.only)
+    except psycopg.OperationalError as e:
+        return _conn_error(e)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_lidar(args, settings) -> int:
+    from rooftree import ingest
+
+    try:
+        s = ingest.download_lidar(settings, args.limit, args.workers)
+    except psycopg.OperationalError as e:
+        return _conn_error(e)
+    print(
+        f"tiles done: {s['done_total']} of {s['tiles']} "
+        f"({s['done_now']} this run, {s.get('minutes', 0)} min)"
+    )
+    if s.get("failed"):
+        print(f"failed: {len(s['failed'])} tiles; rerun `rooftree lidar` to retry them")
+        return 1
+    return 0
+
+
 def cmd_config(args, settings) -> int:
     print(settings.model_dump_json(indent=2))
     return 0
@@ -68,6 +101,17 @@ def build_parser() -> argparse.ArgumentParser:
     db_sub.add_parser("info", help="show server and extension versions").set_defaults(
         func=cmd_db_info
     )
+
+    p_in = sub.add_parser("ingest", help="download sources and load raw tables")
+    p_in.add_argument(
+        "--only", nargs="+", choices=INGEST_STEPS, help="run these steps only, in the given order"
+    )
+    p_in.set_defaults(func=cmd_ingest)
+
+    p_li = sub.add_parser("lidar", help="download LiDAR tiles (COPC) and record their stats")
+    p_li.add_argument("--limit", type=int, help="fetch at most this many tiles")
+    p_li.add_argument("--workers", type=int, help="parallel downloads; default from settings")
+    p_li.set_defaults(func=cmd_lidar)
 
     sub.add_parser("config", help="print resolved settings").set_defaults(func=cmd_config)
     return p

@@ -11,10 +11,6 @@ from pydantic import BaseModel, field_validator
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = ROOT / "config"
 SQL_DIR = ROOT / "sql"
-DATA_DIR = ROOT / "data"
-RAW_DIR = DATA_DIR / "raw"
-WORK_DIR = DATA_DIR / "work"
-OUT_DIR = DATA_DIR / "out"
 
 
 class Db(BaseModel):
@@ -52,6 +48,44 @@ class Grid(BaseModel):
         return v
 
 
+class Paths(BaseModel):
+    data_dir: str = "data"
+
+    @property
+    def data(self) -> Path:
+        p = Path(self.data_dir)
+        return p if p.is_absolute() else ROOT / p
+
+    @property
+    def raw(self) -> Path:
+        return self.data / "raw"
+
+    @property
+    def laz(self) -> Path:
+        return self.data / "raw" / "laz"
+
+
+class Sources(BaseModel):
+    user_agent: str = "rooftree/0.1"
+    boroughs: str
+    lidar_index: str
+    buildings: str
+    trees: str
+    hvi: str
+    tracts: str
+    zcta: str
+    acs_api: str
+    acs_year: int
+    acs_vars: list[str]
+    stac_api: str
+
+
+class Lidar(BaseModel):
+    survey: str
+    min_free_gb: float = 20
+    workers: int = 8
+
+
 class R2(BaseModel):
     bucket: str
     prefix: str
@@ -66,6 +100,9 @@ class Settings(BaseModel):
     db: Db
     area: Area
     grid: Grid
+    paths: Paths = Paths()
+    sources: Sources
+    lidar: Lidar
     r2: R2
     site: Site
 

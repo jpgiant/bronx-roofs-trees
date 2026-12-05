@@ -30,6 +30,12 @@ def test_init_sql_creates_schemas():
     assert "CREATE EXTENSION IF NOT EXISTS postgis;" in text
 
 
+def test_setup_scripts_idempotent():
+    for path in sorted(SQL_DIR.glob("0[0-9]_*.sql")):
+        body = path.read_text(encoding="utf-8")
+        assert "CREATE TABLE " not in body.replace("CREATE TABLE IF NOT EXISTS", ""), path.name
+
+
 @pytest.mark.db
 def test_init_live():
     load_dotenv()
