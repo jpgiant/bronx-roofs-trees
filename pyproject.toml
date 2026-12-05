@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rooftree"
+version = "0.1.0"
+description = "Rooftop solar and tree canopy for the Bronx from airborne LiDAR"
+requires-python = ">=3.11"
+# Runtime dependencies: environment.yml
+dependencies = []
+
+[project.scripts]
+rooftree = "rooftree.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "db: requires a running PostgreSQL server with PostGIS",
+    "network: requires network access",
+]
+addopts = "-m 'not db and not network'"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["rooftree"]

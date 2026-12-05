@@ -1,0 +1,38 @@
+name: rooftree
+channels: [conda-forge]
+dependencies:
+  - python=3.12
+  # point clouds and rasters
+  - pdal
+  - python-pdal
+  - gdal
+  - rasterio
+  - laspy
+  # vector and tables
+  - geopandas
+  - shapely>=2.1
+  - pyogrio
+  - pyarrow
+  - duckdb
+  # database
+  - psycopg
+  - sqlalchemy>=2
+  - geoalchemy2
+  # geometry, solar, imagery
+  - numpy
+  - scipy
+  - scikit-image
+  - open3d
+  - pvlib
+  - pystac-client
+  - planetary-computer
+  # utilities and checks
+  - pydantic>=2
+  - requests
+  - pytest
+  - ruff
+  - pip
+variables:
+  # keeps packages in %APPDATA%\Python out of this env
+  PYTHONNOUSERSITE: "1"
+# PostgreSQL 18 + PostGIS run as the existing Windows install (port 5433).

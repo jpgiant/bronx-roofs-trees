@@ -1,0 +1,29 @@
+# Pipeline settings
+
+[db]
+# Password comes from PGPASSWORD (environment or .env). PG* variables override these values.
+host     = "localhost"
+port     = 5433           # local install (PostgreSQL 18)
+user     = "jp_work"
+database = "rooftree"
+
+[area]
+name        = "The Bronx"
+crs         = 6538        # NAD83(2011) / New York Long Island, metres
+boro_code   = 2           # NYC borough code
+county_fips = "36005"     # Bronx County, NY
+buffer_m    = 200         # inputs kept this far beyond the borough boundary
+
+[grid]
+resolution_m  = 0.5       # DTM, DSM and CHM cell size
+tile_buffer_m = 20        # margin read around each LiDAR tile, clipped after
+canopy_min_m  = 2.0       # CHM height counted as canopy
+
+[r2]
+# Keys come from R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY.
+bucket     = "eo-portfolio"
+prefix     = "rooftree"
+public_url = "https://pub-8482edc687634c34b8d7dcae8683aef2.r2.dev"
+
+[site]
+url = "https://bronxroofstrees.pages.dev"

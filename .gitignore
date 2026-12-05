@@ -1,0 +1,18 @@
+# Local data and outputs
+data/*
+!data/.gitkeep
+.env
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+*.las
+*.laz
+*.copc.laz
+*.tif
+*.vrt
+*.parquet
+*.pmtiles
+*.gpkg
+*.pt
