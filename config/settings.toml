@@ -16,8 +16,17 @@ buffer_m    = 200         # inputs kept this far beyond the borough boundary
 
 [grid]
 resolution_m  = 0.5       # DTM, DSM and CHM cell size
-tile_buffer_m = 20        # margin read around each LiDAR tile, clipped after
+tile_buffer_m = 20        # margin read around each grid tile, clipped after
 canopy_min_m  = 2.0       # CHM height counted as canopy
+tile_size_m   = 500       # processing tile edge
+multi_return_min   = 0.2  # share of multi-return pulses (3x3 cells) counted as vegetation
+outlier_mean_k     = 0    # point outlier filter neighbours; 0 = off (slow; despike used instead)
+outlier_multiplier = 3.0
+despike_m     = 3.0       # DSM cells this far above their 3x3 median are reset to it; 0 = off
+dtm_fill_m    = 150       # max gap filled in the DTM (under large buildings)
+dsm_fill_m    = 2         # max gap filled in the DSM; larger gaps take the DTM height
+block_px      = 2048      # mosaic block size
+workers       = 3         # parallel tile processes (about 1-2 GB RAM each)
 
 [paths]
 data_dir = "data"         # relative to the repo root, or an absolute path

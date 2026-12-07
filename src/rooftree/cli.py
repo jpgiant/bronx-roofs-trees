@@ -84,6 +84,43 @@ def cmd_lidar(args, settings) -> int:
     return 0
 
 
+def cmd_grid_tiles(args, settings) -> int:
+    from rooftree import grid
+
+    try:
+        s = grid.make_tiles(settings, args.limit, args.workers)
+    except psycopg.OperationalError as e:
+        return _conn_error(e)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(
+        f"grid tiles done: {s['done_total']} of {s['tiles']} "
+        f"({s['done_now']} this run, {s['minutes']} min)"
+    )
+    if s["failed"]:
+        print(f"failed: {len(s['failed'])} tiles (see results.grid_tiles.error)")
+        return 1
+    return 0
+
+
+def cmd_grid_mosaic(args, settings) -> int:
+    from rooftree import grid
+
+    try:
+        s = grid.make_mosaic(settings, keep_work=args.keep_work)
+    except psycopg.OperationalError as e:
+        return _conn_error(e)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(
+        f"land {s['land_km2']} km2: canopy {s['canopy_pct']}%, "
+        f"buildings {s['building_pct']}% ({s['minutes']} min)"
+    )
+    return 0
+
+
 def cmd_config(args, settings) -> int:
     print(settings.model_dump_json(indent=2))
     return 0
@@ -112,6 +149,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_li.add_argument("--limit", type=int, help="fetch at most this many tiles")
     p_li.add_argument("--workers", type=int, help="parallel downloads; default from settings")
     p_li.set_defaults(func=cmd_lidar)
+
+    p_gr = sub.add_parser("grid", help="DTM, DSM, nDSM and CHM rasters")
+    gr_sub = p_gr.add_subparsers(dest="grid_command", required=True)
+    p_gt = gr_sub.add_parser("tiles", help="per-tile rasters from the LiDAR files")
+    p_gt.add_argument("--limit", type=int, help="build at most this many tiles")
+    p_gt.add_argument("--workers", type=int, help="parallel processes; default from settings")
+    p_gt.set_defaults(func=cmd_grid_tiles)
+    p_gm = gr_sub.add_parser("mosaic", help="fill gaps, derive nDSM and CHM, write COGs")
+    p_gm.add_argument("--keep-work", action="store_true", help="keep intermediate rasters")
+    p_gm.set_defaults(func=cmd_grid_mosaic)
 
     sub.add_parser("config", help="print resolved settings").set_defaults(func=cmd_config)
     return p

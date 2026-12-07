@@ -32,6 +32,15 @@ class Grid(BaseModel):
     resolution_m: float
     tile_buffer_m: float = 20
     canopy_min_m: float = 2.0
+    tile_size_m: float = 500
+    multi_return_min: float = 0.2
+    outlier_mean_k: int = 0
+    outlier_multiplier: float = 3.0
+    despike_m: float = 3.0
+    dtm_fill_m: float = 150
+    dsm_fill_m: float = 2
+    block_px: int = 2048
+    workers: int = 3
 
     @field_validator("resolution_m")
     @classmethod
@@ -40,7 +49,14 @@ class Grid(BaseModel):
             raise ValueError(f"resolution_m out of range 0.1-5: {v}")
         return v
 
-    @field_validator("tile_buffer_m", "canopy_min_m")
+    @field_validator("tile_size_m")
+    @classmethod
+    def _tile_size(cls, v):
+        if v <= 0:
+            raise ValueError(f"tile_size_m must be > 0: {v}")
+        return v
+
+    @field_validator("tile_buffer_m", "canopy_min_m", "dtm_fill_m", "dsm_fill_m")
     @classmethod
     def _non_negative(cls, v):
         if v < 0:
