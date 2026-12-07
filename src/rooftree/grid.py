@@ -218,6 +218,88 @@ def smooth_share(share: np.ndarray, size: int = 3) -> np.ndarray:
         return np.where(den > 0, num / den, np.nan)
 
 
+def roughness(height: np.ndarray, min_height: float, size: int = 5) -> np.ndarray:
+    """Std of height over a size x size window, using only cells >= min_height.
+
+    Drops from a raised surface to the ground are left out, so flat decks stay flat.
+    NaN where fewer than 3 tall cells are in the window.
+    """
+    from scipy.ndimage import uniform_filter
+
+    with np.errstate(invalid="ignore"):
+        tall = np.isfinite(height) & (height >= min_height)
+    v = np.where(tall, height, 0.0).astype("float64")
+    n = uniform_filter(tall.astype("float64"), size, mode="nearest")
+    s1 = uniform_filter(v, size, mode="nearest")
+    s2 = uniform_filter(v * v, size, mode="nearest")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = s1 / n
+        var = np.clip(s2 / n - mean * mean, 0, None)
+    # n is a fraction of the window
+    return np.where(n * size * size >= 3 - 1e-6, np.sqrt(var), np.nan)
+
+
+def remove_thin(height: np.ndarray, size: int, max_m: float) -> np.ndarray:
+    """Lower features narrower than size cells that rise more than max_m above
+    the grey opening (cables, balcony stacks, masts); wider crowns are kept."""
+    if size <= 1 or max_m <= 0:
+        return height
+    from scipy.ndimage import grey_opening
+
+    filled = np.where(np.isnan(height), 0.0, height)
+    opened = grey_opening(filled, size=(size, size), mode="nearest")
+    with np.errstate(invalid="ignore"):
+        thin = (height - opened) > max_m
+    return np.where(thin, opened, height).astype(height.dtype)
+
+
+def disk(radius: int) -> np.ndarray:
+    """Circular structuring element."""
+    y, x = np.ogrid[-radius : radius + 1, -radius : radius + 1]
+    return x * x + y * y <= radius * radius
+
+
+def grow(mask: np.ndarray, cells: int) -> np.ndarray:
+    """Dilate a mask by a disk of the given radius in cells."""
+    if cells <= 0:
+        return mask
+    from scipy.ndimage import binary_dilation
+
+    return binary_dilation(mask, structure=disk(cells))
+
+
+def clean_canopy(
+    mask: np.ndarray, min_cells: int, rescue: np.ndarray | None = None
+) -> np.ndarray:
+    """3x3 opening (drops lines 1-2 cells wide), then removes patches below min_cells.
+
+    Small patches touching a rescue cell (near a mapped tree) are kept.
+    """
+    from scipy.ndimage import binary_opening, label
+
+    out = binary_opening(mask, structure=np.ones((3, 3), bool))
+    if min_cells <= 1 or not out.any():
+        return out
+    lab, n = label(out)
+    keep = np.bincount(lab.ravel(), minlength=n + 1) >= min_cells
+    if rescue is not None:
+        keep[np.unique(lab[rescue & out])] = True
+    keep[0] = False
+    return keep[lab]
+
+
+def read_layer(eng, table: str, crs: int):
+    """Geometry table as a GeoDataFrame; empty if the table is missing."""
+    import geopandas as gpd
+    from sqlalchemy import inspect
+
+    schema, name = table.split(".")
+    if not inspect(eng).has_table(name, schema=schema):
+        print(f"{table} not found; mask skipped")
+        return gpd.GeoDataFrame(geometry=[], crs=crs)
+    return gpd.read_postgis(f"SELECT geom FROM {table}", eng, geom_col="geom").to_crs(crs)
+
+
 # --- database ------------------------------------------------------------
 
 
@@ -407,8 +489,11 @@ def _cog(src: Path, dst: Path) -> None:
     )
 
 
-def make_mosaic(cfg: Settings, keep_work: bool = False) -> dict:
-    """Pass 2: fill gaps, derive nDSM and CHM, write area-wide COGs."""
+def make_mosaic(cfg: Settings, keep_work: bool = False, reuse_fill: bool = False) -> dict:
+    """Pass 2: fill gaps, derive nDSM and CHM, write area-wide COGs.
+
+    reuse_fill takes the filled DTM and DSM left in work/ by an earlier --keep-work run.
+    """
     import geopandas as gpd
     import rasterio
     from osgeo import gdal
@@ -441,20 +526,24 @@ def make_mosaic(cfg: Settings, keep_work: bool = False) -> dict:
     # gap filling over the whole area avoids seams at tile edges
     t0 = time.time()
     px = lambda m: int(round(m / g.resolution_m))  # noqa: E731
-    dtm_f = _filled(_vrt(work / "ground.vrt", ground), work / "dtm_fill.tif", px(g.dtm_fill_m))
-    print(f"DTM gaps filled up to {g.dtm_fill_m:g} m ({time.time() - t0:.0f} s)")
-    dsm_f = _filled(
-        _vrt(work / "surface.vrt", surface, band=1), work / "dsm_fill.tif", px(g.dsm_fill_m)
-    )
+    dtm_f, dsm_f = work / "dtm_fill.tif", work / "dsm_fill.tif"
+    if reuse_fill and dtm_f.exists() and dsm_f.exists():
+        print("reusing filled DTM and DSM from work/")
+    else:
+        _filled(_vrt(work / "ground.vrt", ground), dtm_f, px(g.dtm_fill_m))
+        print(f"DTM gaps filled up to {g.dtm_fill_m:g} m ({time.time() - t0:.0f} s)")
+        _filled(_vrt(work / "surface.vrt", surface, band=1), dsm_f, px(g.dsm_fill_m))
+        print(f"DSM gaps filled up to {g.dsm_fill_m:g} m ({time.time() - t0:.0f} s)")
     share_vrt = _vrt(work / "multi.vrt", multi)
-    print(f"DSM gaps filled up to {g.dsm_fill_m:g} m ({time.time() - t0:.0f} s)")
 
     area = read_area(eng, cfg.area.crs, cfg.area.buffer_m).union_all()
     boundary = read_area(eng, cfg.area.crs, 0).union_all()
     bld = gpd.read_postgis("SELECT geom FROM raw.buildings", eng, geom_col="geom").to_crs(
         cfg.area.crs
     )
-    bld_sidx = bld.sindex
+    structs = read_layer(eng, "raw.structures", cfg.area.crs)
+    trees = read_layer(eng, "raw.trees", cfg.area.crs)
+    print(f"masks: {len(bld):,} buildings, {len(structs):,} structures, {len(trees):,} tree points")
 
     stats = {"land_cells": 0, "canopy_cells": 0, "building_cells": 0}
     with (
@@ -478,11 +567,16 @@ def make_mosaic(cfg: Settings, keep_work: bool = False) -> dict:
         outs = {k: rasterio.open(work / f"{k}.tif", "w", **prof) for k in LAYERS}
         try:
             H, W, B = dtm_src.height, dtm_src.width, g.block_px
+            buf_px = px(g.footprint_buffer_m)
+            struct_px = px(g.structure_buffer_m)
+            rescue_px = px(g.tree_rescue_m)
+            patch_px = int(np.ceil(g.min_patch_m2 / g.resolution_m**2))
+            thin_px = max(1, px(g.thin_window_m)) | 1  # odd window
+            P = max(16, buf_px + 4, struct_px + 4)
             for row in range(0, H, B):
                 for col in range(0, W, B):
                     win = Window(col, row, min(B, W - col), min(B, H - row))
                     tr = dtm_src.window_transform(win)
-                    wb = win_bounds(win, dtm_src.transform)
                     shape = (int(win.height), int(win.width))
 
                     def read(src, w=win, boundless=False):
@@ -493,26 +587,47 @@ def make_mosaic(cfg: Settings, keep_work: bool = False) -> dict:
                     inside = rasterize([area], shape, transform=tr, dtype="uint8") == 1
                     if not inside.any():
                         continue
-                    # 1-cell pad so 3x3 windows have neighbours at block edges
-                    pad = Window(win.col_off - 1, win.row_off - 1, win.width + 2, win.height + 2)
+                    # padded block so filters and patch sizes see across block edges
+                    pad = Window(
+                        win.col_off - P, win.row_off - P, win.width + 2 * P, win.height + 2 * P
+                    )
+                    tr_p = dtm_src.window_transform(pad)
+                    shape_p = (int(pad.height), int(pad.width))
+                    crop = (slice(P, P + shape[0]), slice(P, P + shape[1]))
                     dtm_p = read(dtm_src, pad, True)
                     dsm_p = read(dsm_src, pad, True)
                     # cells with no surface return (water, dark roofs) take the ground height
-                    dsm_p = np.where(np.isnan(dsm_p), dtm_p, dsm_p)
-                    dsm = despike(dsm_p, g.despike_m)[1:-1, 1:-1]
-                    dtm = dtm_p[1:-1, 1:-1]
-                    share = smooth_share(read(share_src, pad, True))[1:-1, 1:-1]
+                    dsm_p = despike(np.where(np.isnan(dsm_p), dtm_p, dsm_p), g.despike_m)
+                    share_p = smooth_share(read(share_src, pad, True))
 
-                    hits = bld_sidx.query(box(*wb))
-                    building = np.zeros(shape, dtype=bool)
-                    if len(hits):
-                        building = (
-                            rasterize(bld.geometry.iloc[hits], shape, transform=tr, dtype="uint8")
-                            == 1
-                        )
-                    h = ndsm(dsm, dtm)
-                    canopy = canopy_mask(h, share, building, g.canopy_min_m, g.multi_return_min)
-                    chm = np.where(canopy, h, 0).astype("float32")
+                    pad_box = box(*win_bounds(pad, dtm_src.transform))
+
+                    def burn(gdf, shape_p=shape_p, tr_p=tr_p, pad_box=pad_box):
+                        hits = [] if gdf.empty else gdf.sindex.query(pad_box)
+                        if not len(hits):
+                            return np.zeros(shape_p, dtype=bool)
+                        geoms = gdf.geometry.iloc[hits]
+                        return rasterize(geoms, shape_p, transform=tr_p, dtype="uint8") == 1
+
+                    bld_p = burn(bld)
+                    h_p = ndsm(dsm_p, dtm_p)
+                    # footprints and bridges grown to cover edges and offsets
+                    excl = grow(bld_p, buf_px) | grow(burn(structs), struct_px)
+                    rescue = grow(burn(trees), rescue_px)
+                    # canopy heights without thin tall features; nDSM output keeps them
+                    hc_p = remove_thin(h_p, thin_px, g.thin_max_m)
+                    canopy_p = canopy_mask(hc_p, share_p, excl, g.canopy_min_m, g.multi_return_min)
+                    with np.errstate(invalid="ignore"):
+                        canopy_p &= hc_p <= g.max_tree_m
+                    # flat raised surfaces (el decks, ramps, bridges) are not crowns
+                    rough = roughness(hc_p, g.canopy_min_m)
+                    with np.errstate(invalid="ignore"):
+                        canopy_p &= rough >= g.roughness_min_m
+                    canopy_p = clean_canopy(canopy_p, patch_px, rescue)
+
+                    dsm, dtm, h = dsm_p[crop], dtm_p[crop], h_p[crop]
+                    canopy, building = canopy_p[crop], bld_p[crop]
+                    chm = np.where(canopy, hc_p[crop], 0).astype("float32")
                     chm[np.isnan(h)] = np.nan
 
                     layers = {"dtm": dtm, "dsm": dsm, "ndsm": h, "chm": chm}

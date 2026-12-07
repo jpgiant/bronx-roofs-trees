@@ -17,7 +17,17 @@ from rooftree import db, lidar, sources
 from rooftree.config import Settings
 from rooftree.http import download, get_json, session
 
-STEPS = ["boundary", "tiles", "buildings", "trees", "tracts", "hvi", "weather", "naip"]
+STEPS = [
+    "boundary",
+    "tiles",
+    "buildings",
+    "structures",
+    "trees",
+    "tracts",
+    "hvi",
+    "weather",
+    "naip",
+]
 CENSUS_KEY_URL = "https://api.census.gov/data/key_signup.html"
 
 
@@ -95,6 +105,16 @@ def step_buildings(cfg: Settings, s, eng, area) -> str:
     n = write(gdf, "buildings", eng, cfg.area.crs)
     log_source(eng, "buildings", url, n)
     return f"buildings: {n:,}"
+
+
+def step_structures(cfg: Settings, s, eng, area) -> str:
+    url = cfg.sources.structures
+    # bridges, rail bridges, footbridges, viaducts, overpasses; tunnels (2310) left out
+    where = "FEATURE_CODE <> 2310"
+    gdf = clip(sources.arcgis_features(s, url, bbox_ll(area), where=where), area)
+    n = write(gdf, "structures", eng, cfg.area.crs)
+    log_source(eng, "structures", url, n, "NYC Planimetrics 2022, Transport Structure")
+    return f"structures: {n:,}"
 
 
 def step_trees(cfg: Settings, s, eng, area) -> str:
@@ -191,6 +211,7 @@ STEP_FUNCS = {
     "boundary": step_boundary,
     "tiles": step_tiles,
     "buildings": step_buildings,
+    "structures": step_structures,
     "trees": step_trees,
     "tracts": step_tracts,
     "hvi": step_hvi,

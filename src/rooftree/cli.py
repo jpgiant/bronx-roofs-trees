@@ -11,7 +11,17 @@ from rooftree import db
 from rooftree.config import load_dotenv, load_settings
 
 # kept here so `--help` works without importing geopandas
-INGEST_STEPS = ["boundary", "tiles", "buildings", "trees", "tracts", "hvi", "weather", "naip"]
+INGEST_STEPS = [
+    "boundary",
+    "tiles",
+    "buildings",
+    "structures",
+    "trees",
+    "tracts",
+    "hvi",
+    "weather",
+    "naip",
+]
 
 
 def _conn_error(e: Exception) -> int:
@@ -108,7 +118,7 @@ def cmd_grid_mosaic(args, settings) -> int:
     from rooftree import grid
 
     try:
-        s = grid.make_mosaic(settings, keep_work=args.keep_work)
+        s = grid.make_mosaic(settings, keep_work=args.keep_work, reuse_fill=args.reuse_fill)
     except psycopg.OperationalError as e:
         return _conn_error(e)
     except RuntimeError as e:
@@ -158,6 +168,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_gt.set_defaults(func=cmd_grid_tiles)
     p_gm = gr_sub.add_parser("mosaic", help="fill gaps, derive nDSM and CHM, write COGs")
     p_gm.add_argument("--keep-work", action="store_true", help="keep intermediate rasters")
+    p_gm.add_argument(
+        "--reuse-fill", action="store_true", help="reuse filled DTM/DSM kept by --keep-work"
+    )
     p_gm.set_defaults(func=cmd_grid_mosaic)
 
     sub.add_parser("config", help="print resolved settings").set_defaults(func=cmd_config)

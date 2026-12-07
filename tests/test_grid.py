@@ -130,9 +130,70 @@ def test_despike_keeps_flat_roof_and_nan_edges():
     assert np.isnan(out[0, 0])
 
 
+def test_roughness_flat_deck_vs_crown():
+    h = np.zeros((20, 20))
+    h[5:15, 2:8] = 6.0  # flat deck on open ground
+    rng = np.random.default_rng(0)
+    h[5:15, 12:18] = 8.0 + rng.normal(0, 1.5, (10, 6))  # uneven crown
+    r = grid.roughness(h, 2.0)
+    # deck edges ignore the drop to the ground
+    assert np.nanmax(r[5:15, 2:8]) < 0.01
+    assert np.nanmedian(r[7:13, 14:16]) > 0.4
+    assert np.isnan(r[0, 0])
+
+
+def test_grow_by_disk():
+    m = np.zeros((9, 9), bool)
+    m[4, 4] = True
+    g = grid.grow(m, 2)
+    assert g[4, 6] and g[2, 4] and not g[2, 2]
+    assert grid.grow(m, 0) is m
+
+
+def test_clean_canopy_drops_lines_and_small_patches():
+    m = np.zeros((30, 30), bool)
+    m[2, :] = True  # 1-cell line
+    m[10:12, :] = True  # 2-cell line
+    m[20:22, 2:4] = True  # 4-cell patch
+    m[18:28, 15:25] = True  # 100-cell crown
+    out = grid.clean_canopy(m, 16)
+    assert not out[2].any() and not out[10:12].any()
+    assert out[18:28, 15:25].all()
+    assert out.sum() == 100
+
+
+def test_clean_canopy_min_patch():
+    m = np.zeros((20, 20), bool)
+    m[2:5, 2:5] = True  # 9 cells
+    m[10:16, 10:16] = True  # 36 cells
+    out = grid.clean_canopy(m, 16)
+    assert not out[2:5, 2:5].any() and out[10:16, 10:16].all()
+
+
+def test_clean_canopy_rescues_small_patch_near_tree():
+    m = np.zeros((20, 20), bool)
+    m[2:5, 2:5] = True  # 9 cells, has a tree point
+    m[10:13, 10:13] = True  # 9 cells, no tree point
+    rescue = np.zeros_like(m)
+    rescue[3, 3] = True
+    out = grid.clean_canopy(m, 16, rescue)
+    assert out[2:5, 2:5].all() and not out[10:13, 10:13].any()
+
+
+def test_remove_thin_drops_cable_keeps_crown():
+    h = np.full((30, 30), 10.0)
+    h[5, :] = 40.0  # 1-cell cable over 10 m crowns
+    h[15:25, 10:20] = 30.0  # 5 m wide crown
+    out = grid.remove_thin(h, 5, 5.0)
+    assert np.allclose(out[5], 10.0)
+    assert np.allclose(out[15:25, 10:20], 30.0)
+    assert grid.remove_thin(h, 1, 5.0) is h
+
+
 def test_cli_grid_subcommands():
     p = cli.build_parser()
     assert p.parse_args(["grid", "tiles", "--limit", "4"]).limit == 4
     assert p.parse_args(["grid", "mosaic", "--keep-work"]).keep_work
+    assert p.parse_args(["grid", "mosaic", "--reuse-fill"]).reuse_fill
     with pytest.raises(SystemExit):
         p.parse_args(["grid"])

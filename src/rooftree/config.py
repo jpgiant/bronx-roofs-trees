@@ -37,6 +37,14 @@ class Grid(BaseModel):
     outlier_mean_k: int = 0
     outlier_multiplier: float = 3.0
     despike_m: float = 3.0
+    footprint_buffer_m: float = 1.5
+    roughness_min_m: float = 0.4
+    min_patch_m2: float = 10.0
+    tree_rescue_m: float = 2.0
+    structure_buffer_m: float = 2.0
+    thin_window_m: float = 2.5
+    thin_max_m: float = 5.0
+    max_tree_m: float = 45.0
     dtm_fill_m: float = 150
     dsm_fill_m: float = 2
     block_px: int = 2048
@@ -56,7 +64,20 @@ class Grid(BaseModel):
             raise ValueError(f"tile_size_m must be > 0: {v}")
         return v
 
-    @field_validator("tile_buffer_m", "canopy_min_m", "dtm_fill_m", "dsm_fill_m")
+    @field_validator(
+        "tile_buffer_m",
+        "canopy_min_m",
+        "dtm_fill_m",
+        "dsm_fill_m",
+        "footprint_buffer_m",
+        "roughness_min_m",
+        "min_patch_m2",
+        "tree_rescue_m",
+        "structure_buffer_m",
+        "thin_window_m",
+        "thin_max_m",
+        "max_tree_m",
+    )
     @classmethod
     def _non_negative(cls, v):
         if v < 0:
@@ -86,6 +107,7 @@ class Sources(BaseModel):
     boroughs: str
     lidar_index: str
     buildings: str
+    structures: str
     trees: str
     hvi: str
     tracts: str

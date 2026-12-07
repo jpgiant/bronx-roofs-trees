@@ -23,6 +23,14 @@ multi_return_min   = 0.2  # share of multi-return pulses (3x3 cells) counted as 
 outlier_mean_k     = 0    # point outlier filter neighbours; 0 = off (slow; despike used instead)
 outlier_multiplier = 3.0
 despike_m     = 3.0       # DSM cells this far above their 3x3 median are reset to it; 0 = off
+footprint_buffer_m = 1.5  # building footprints grown by this much before the canopy test
+roughness_min_m    = 0.4  # min height std (5x5, tall cells only); flat decks and ramps fall below
+min_patch_m2       = 10.0 # canopy patches smaller than this are dropped
+tree_rescue_m      = 2.0  # small patches this close to a street tree point are kept
+structure_buffer_m = 2.0  # bridges and viaducts grown by this much before the canopy test
+thin_window_m      = 2.5  # features narrower than this ...
+thin_max_m         = 5.0  # ... and this much above their surroundings are left out of the CHM
+max_tree_m         = 45.0 # taller cells are not canopy (towers, cables)
 dtm_fill_m    = 150       # max gap filled in the DTM (under large buildings)
 dsm_fill_m    = 2         # max gap filled in the DSM; larger gaps take the DTM height
 block_px      = 2048      # mosaic block size
@@ -38,6 +46,8 @@ boroughs    = "https://data.cityofnewyork.us/resource/gthc-hcne.geojson"
 # UTM 18N metres, NAVD88 (GEOID18) metres
 lidar_index = "https://noaa-nos-coastal-lidar-pds.s3.amazonaws.com/laz/geoid18/9306/tileindex_2017_nyc_topobathy_m9306.gpkg"
 buildings   = "https://services6.arcgis.com/yG5s3afENB5iO9fj/arcgis/rest/services/BUILDING_view/FeatureServer/0"
+# NYC Planimetrics 2022: bridges, viaducts, overpasses (polygons)
+structures  = "https://services6.arcgis.com/yG5s3afENB5iO9fj/arcgis/rest/services/Transport_Structure_2022/FeatureServer/25"
 trees       = "https://data.cityofnewyork.us/resource/hn5i-inap.json"
 hvi         = "https://data.cityofnewyork.us/resource/4mhf-duep.json"
 tracts      = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/Tracts_Blocks/MapServer/10"
