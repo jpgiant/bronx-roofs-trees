@@ -180,6 +180,49 @@ def cmd_solar(args, settings) -> int:
     return 0
 
 
+def cmd_trees(args, settings) -> int:
+    from rooftree import trees
+
+    try:
+        s = trees.make_trees(settings, args.limit, args.workers, args.restart, args.stats_only)
+    except psycopg.OperationalError as e:
+        return _conn_error(e)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    d, c, q = s["detection"], s["canopy"], s["equity"]
+    print(
+        f"trees: {s['trees']:,} treetops, mean height {s['mean_height_m']} m "
+        f"({s['minutes']} min)"
+    )
+    print(
+        f"street trees: {d['detected_pct']}% of {d['points']:,} points have a treetop within "
+        f"{settings.trees.match_m:g} m ({', '.join(d['filters']) or 'no filters'})"
+    )
+    m = f"{settings.trees.match_m:g} m"
+    print(
+        f"  crown within {m}: {d['near_crown_pct']}%; inside a crown: {d['in_crown_pct']}%; "
+        f"in a crown shared with another point: {d['shared_crown_pct']}% "
+        f"({d['crowns_multi']:,} of {d['crowns_with_points']:,} crowns hold 2+ points)"
+    )
+    for k, (n, top, near, crown, shared) in d["by_dbh"].items():
+        print(
+            f"  {k}: {n:,} points, top {top}%, crown within {m} {near}%, "
+            f"inside crown {crown}%, shared crown {shared}%"
+        )
+    print(f"canopy: {c['canopy_pct']}% of {c['land_km2']} km2 land in {c['tracts']} tracts")
+    print(
+        f"tracts: {q['ranked']} of {q['tracts']} ranked; canopy vs income rho "
+        f"{q.get('rho_canopy_income')}, priority vs HVI rho {q.get('rho_priority_hvi')}, "
+        f"top 20 by priority in HVI class 5: {q.get('top20_in_hvi5')} "
+        f"({q.get('tracts_in_hvi5')} ranked tracts are class 5)"
+    )
+    if s["failed"]:
+        print(f"failed: {len(s['failed'])} tiles (see results.tree_tiles.error)")
+        return 1
+    return 0
+
+
 def cmd_config(args, settings) -> int:
     print(settings.model_dump_json(indent=2))
     return 0
@@ -233,6 +276,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_so.add_argument("--workers", type=int, help="parallel processes; default from settings")
     p_so.add_argument("--restart", action="store_true", help="clear earlier results first")
     p_so.set_defaults(func=cmd_solar)
+
+    p_tr = sub.add_parser("trees", help="treetops, crowns and canopy equity per tract")
+    p_tr.add_argument("--limit", type=int, help="process at most this many tiles")
+    p_tr.add_argument("--workers", type=int, help="parallel processes; default from settings")
+    p_tr.add_argument("--restart", action="store_true", help="clear earlier crowns first")
+    p_tr.add_argument(
+        "--stats-only", action="store_true", help="skip crowns; rebuild the tract tables only"
+    )
+    p_tr.set_defaults(func=cmd_trees)
 
     sub.add_parser("config", help="print resolved settings").set_defaults(func=cmd_config)
     return p

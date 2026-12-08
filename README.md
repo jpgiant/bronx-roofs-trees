@@ -26,6 +26,7 @@ rooftree grid tiles          # per-tile ground, surface and multi-return rasters
 rooftree grid mosaic         # data/grid/bronx_{dtm,dsm,ndsm,chm}.tif (COG, EPSG:6538, 0.5 m)
 rooftree roofs               # roof faces per building -> geom.roof_faces
 rooftree solar               # yearly kWh per face, with and without trees -> results.roof_solar
+rooftree trees               # treetops, crowns, tract canopy and priority -> results.tract_stats
 ```
 
 `grid mosaic --keep-work` keeps the gap-filled DTM/DSM in `data/grid/work`; a later
@@ -134,6 +135,56 @@ Known limits: crowns within 1.5 m of a footprint are not in the CHM (wall-sliver
 their shade counts as building shade and tree loss is a lower bound. Roof cells under
 overhanging crowns were dropped in roof fitting, so the most shaded roof parts have no
 face. Panels on flat roofs are modelled lying flat; tilted racks would yield more.
+
+### Trees and equity
+
+Treetops are local maxima of the CHM smoothed with a 0.75 m Gaussian, searched in a
+square window whose radius grows with height (2 m + 0.16 x height, 2-6 m); tops lower
+than 3 m are ignored. Crowns grow from the tops by watershed on the inverted CHM inside
+canopy cells. A crown belongs to the 500 m tile that holds its top (20 m read margin).
+
+Street-tree check: NYC Parks tree points inside the Bronx (full, living, planted before
+May 2017 where those fields exist) are compared four ways: a treetop within 3 m of the
+trunk point, a crown polygon within 3 m (canopy seen at or beside the trunk; the headline
+figure), the point inside a crown, and the point in a crown that also holds another trunk
+point (neighbouring trees merged). Trunk points sit at the tree pit while crowns lean over
+the street, so the strict inside-crown share is lower: of the large trees (24 in and over)
+outside any crown, 97% had CHM canopy within 3 m (QGIS zonal check, 2026-12-08). DBH classes
+are trunk diameters at breast height in inches (6 in = 15 cm, 12 in = 30 cm, 24 in = 61 cm).
+
+`results.tract_stats` (one row per Census tract, clipped to the borough boundary):
+land and canopy share from the CHM, crowns, street trees, median household income and
+population (ACS 2020-2024), heat vulnerability (HVI 2020, area-weighted from ZIP areas),
+and roof solar from `results.building_solar` (buildings assigned by an inner point).
+
+Planting priority = mean of three percentile ranks across ranked tracts: HVI, 1 - canopy,
+1 - income (equal weights). Tracts with fewer than 100 residents or no income are not
+ranked. The NYC HVI already includes green space and poverty, so both count partly twice;
+the run reports how many of the top 20 priority tracts are in the highest HVI class (5).
+`--stats-only` rebuilds the tract tables without redoing the crowns.
+
+Full run (562 tiles, 5.1 min; stats 4.0 min): 262,310 treetops, mean height 14.0 m;
+canopy 21.1% of 110.0 km2 land in 361 tracts.
+
+| Street trees (DBH) | Points | Top within 3 m | Crown within 3 m | Inside crown | Shared crown |
+|---|---|---|---|---|---|
+| under 6 in | 21,320 | 34.4% | 72.3% | 40.7% | 16.0% |
+| 6-12 in | 40,387 | 49.5% | 91.2% | 55.2% | 18.0% |
+| 12-24 in | 38,053 | 38.7% | 98.6% | 56.3% | 21.6% |
+| 24 in and over | 14,209 | 24.9% | 98.5% | 54.8% | 26.3% |
+| all (incl. 12 unknown) | 113,981 | 40.0% | 91.0% | 52.8% | 19.9% |
+
+7,796 of 45,319 crowns that hold a street-tree point hold two or more.
+
+Tracts: 339 of 361 ranked. Canopy vs median income Spearman rho 0.22 (weak); priority vs
+HVI rho 0.66; all top 20 priority tracts are HVI class 5 (as are 202 of the 339 ranked).
+
+Known limits: touching crowns are often merged into one polygon or split unevenly, so
+crown counts are "detected crowns", not trees; separated trees get one polygon each. A
+wide crown has one peak, often metres from the trunk, so treetop matching undercounts
+large trees. Young trees under 3 m in 2017 are not detected. Street-tree points are a
+2026 layer filtered back to 2017, so trees removed before 2026 are missing from the check.
+The priority score leans on HVI because HVI already holds green space and poverty.
 
 ## Data vintages
 

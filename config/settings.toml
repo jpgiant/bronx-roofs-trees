@@ -73,6 +73,23 @@ system_loss     = 0.14    # wiring, inverter, soiling, temperature
 tile_size_m     = 500
 workers         = 3
 
+[trees]
+min_height_m    = 3.0     # lowest treetop counted
+smooth_sigma_m  = 0.75    # CHM smoothing before the peak search
+window_base_m   = 2.0     # peak search radius = base + per_m x height ...
+window_per_m    = 0.16
+window_min_m    = 2.0     # ... kept between these radii
+window_max_m    = 6.0
+match_m         = 3.0     # street-tree point to LiDAR treetop distance for a match
+survey_date     = "2017-05-01"  # street trees planted later are left out of the check
+min_population  = 100     # tracts with fewer residents are not ranked (parks, cemeteries)
+weight_hvi      = 1.0     # priority score weights (percentile ranks)
+weight_canopy   = 1.0
+weight_income   = 1.0
+tile_size_m     = 500
+margin_m        = 20      # read around each tile so crowns are whole at the edges
+workers         = 3
+
 [paths]
 data_dir = "data"         # relative to the repo root, or an absolute path
 

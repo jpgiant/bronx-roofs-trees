@@ -167,6 +167,40 @@ class Solar(BaseModel):
         return v
 
 
+class Trees(BaseModel):
+    min_height_m: float = 3.0
+    smooth_sigma_m: float = 0.75
+    window_base_m: float = 2.0
+    window_per_m: float = 0.16
+    window_min_m: float = 2.0
+    window_max_m: float = 6.0
+    match_m: float = 3.0
+    survey_date: str = "2017-05-01"
+    min_population: int = 100
+    weight_hvi: float = 1.0
+    weight_canopy: float = 1.0
+    weight_income: float = 1.0
+    tile_size_m: float = 500
+    margin_m: float = 20
+    workers: int = 3
+
+    @field_validator(
+        "min_height_m", "smooth_sigma_m", "window_min_m", "match_m", "tile_size_m", "margin_m"
+    )
+    @classmethod
+    def _positive(cls, v):
+        if v <= 0:
+            raise ValueError(f"must be > 0: {v}")
+        return v
+
+    @field_validator("weight_hvi", "weight_canopy", "weight_income", "window_per_m")
+    @classmethod
+    def _non_negative(cls, v):
+        if v < 0:
+            raise ValueError(f"must be >= 0: {v}")
+        return v
+
+
 class Paths(BaseModel):
     data_dir: str = "data"
 
@@ -222,6 +256,7 @@ class Settings(BaseModel):
     grid: Grid
     roofs: Roofs = Roofs()
     solar: Solar = Solar()
+    trees: Trees = Trees()
     paths: Paths = Paths()
     sources: Sources
     lidar: Lidar
