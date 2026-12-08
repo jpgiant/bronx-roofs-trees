@@ -131,6 +131,28 @@ def cmd_grid_mosaic(args, settings) -> int:
     return 0
 
 
+def cmd_roofs(args, settings) -> int:
+    from rooftree import roofs
+
+    try:
+        s = roofs.make_roofs(settings, args.limit, args.workers, args.restart)
+    except psycopg.OperationalError as e:
+        return _conn_error(e)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    b = s["buildings"]
+    print(
+        f"roofs: {s['faces']:,} faces, {s['roof_km2']} km2 of roof, {s['flat_pct']}% flat, "
+        f"median fit error {s['median_rmse_m']} m ({s['minutes']} min)"
+    )
+    print("buildings: " + ", ".join(f"{k} {v:,}" for k, v in sorted(b.items())))
+    if s["failed"]:
+        print(f"failed: {len(s['failed'])} tiles (see results.roof_tiles.error)")
+        return 1
+    return 0
+
+
 def cmd_config(args, settings) -> int:
     print(settings.model_dump_json(indent=2))
     return 0
@@ -172,6 +194,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--reuse-fill", action="store_true", help="reuse filled DTM/DSM kept by --keep-work"
     )
     p_gm.set_defaults(func=cmd_grid_mosaic)
+
+    p_rf = sub.add_parser("roofs", help="roof faces per building from the DSM")
+    p_rf.add_argument("--limit", type=int, help="process at most this many tiles")
+    p_rf.add_argument("--workers", type=int, help="parallel processes; default from settings")
+    p_rf.add_argument("--restart", action="store_true", help="clear earlier results first")
+    p_rf.set_defaults(func=cmd_roofs)
 
     sub.add_parser("config", help="print resolved settings").set_defaults(func=cmd_config)
     return p

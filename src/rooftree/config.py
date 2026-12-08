@@ -85,6 +85,38 @@ class Grid(BaseModel):
         return v
 
 
+class Roofs(BaseModel):
+    id_column: str = "bin"
+    year_column: str = "construction_year"
+    survey_year: int = 2017
+    inset_m: float = 0.5
+    min_height_m: float = 2.0
+    max_multi_share: float = 0.5
+    min_face_m2: float = 5.0
+    ransac_dist_m: float = 0.15
+    ransac_iter: int = 1000
+    max_faces: int = 20
+    merge_rmse_m: float = 0.08
+    min_width_m: float = 1.5
+    flat_deg: float = 5.0
+    tile_size_m: float = 500
+    workers: int = 3
+
+    @field_validator("inset_m", "min_height_m", "min_face_m2", "flat_deg")
+    @classmethod
+    def _non_negative(cls, v):
+        if v < 0:
+            raise ValueError(f"must be >= 0: {v}")
+        return v
+
+    @field_validator("ransac_dist_m", "tile_size_m")
+    @classmethod
+    def _positive(cls, v):
+        if v <= 0:
+            raise ValueError(f"must be > 0: {v}")
+        return v
+
+
 class Paths(BaseModel):
     data_dir: str = "data"
 
@@ -138,6 +170,7 @@ class Settings(BaseModel):
     db: Db
     area: Area
     grid: Grid
+    roofs: Roofs = Roofs()
     paths: Paths = Paths()
     sources: Sources
     lidar: Lidar

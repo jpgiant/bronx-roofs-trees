@@ -24,6 +24,7 @@ rooftree ingest              # boundary, LiDAR index, buildings, structures, tre
 rooftree lidar               # COPC tiles to data/raw/laz
 rooftree grid tiles          # per-tile ground, surface and multi-return rasters
 rooftree grid mosaic         # data/grid/bronx_{dtm,dsm,ndsm,chm}.tif (COG, EPSG:6538, 0.5 m)
+rooftree roofs               # roof faces per building -> geom.roof_faces
 ```
 
 `grid mosaic --keep-work` keeps the gap-filled DTM/DSM in `data/grid/work`; a later
@@ -69,6 +70,51 @@ The point outlier filter (about 70 % of tile time) was replaced by a raster desp
 - 1-2 m slivers remain where footprints are offset from the LiDAR roofs by more than 1.5 m;
   a wider buffer would cut real crowns next to buildings.
 - Heights stay at 2017; the NAIP-based update maps canopy extent only.
+
+### Roof faces
+
+Roof cells are DSM cells inside each footprint shrunk by 0.5 m, at least 2 m above
+ground and with a multi-return share of 0.5 or less (trees over roofs). Faces come from
+repeated RANSAC plane fits (Open3D, 15 cm tolerance), split into connected pieces of at
+least 5 m2, then refit by least squares for slope, aspect (downhill bearing, none below
+5 degrees) and fit error. Buildings are grouped into 500 m tiles; finished tiles are
+skipped on the next run (`--restart` clears them). Touching faces that share one plane
+(joint fit error <= 8 cm) are merged, faces narrower than 1.5 m are dropped, and buildings
+built after the 2017 survey are skipped.
+
+Full run (474 tiles, 27 min): 202,427 faces, 12.93 km2 of roof face area, 83.2% of it
+flat (60.5% of faces), median fit error 5.6 cm.
+
+| Building status | Buildings | Median footprint m2 | Footprint km2 |
+|---|---|---|---|
+| faces | 96,692 | 99 | 20.62 |
+| no_plane | 3,905 | 32 | 0.18 |
+| small | 1,531 | 26 | 0.05 |
+| after_survey | 1,323 | 239 | 0.76 |
+| no_roof | 1,025 | 26 | 0.03 |
+
+Known limits: buildings without faces are mostly backyard garages and sheds under 40 m2
+(low roofs, slightly offset footprints, tree cover), about 1.2% of footprint area.
+Buildings built after 2017 (3.5% of footprint area) have no LiDAR roof. 14 faces
+(255 m2) steeper than 60 degrees are wall slivers on curved buildings and fall out of
+the solar slope limit.
+
+## Data vintages
+
+| Dataset | Source | Date |
+|---|---|---|
+| LiDAR (topobathy, COPC) | NOAA Digital Coast 9306 / NYC 2017 | May-Jul 2017 |
+| Building footprints | NYC Open Data (live layer) | current, pulled 2026-12 |
+| Street tree points | NYC Parks Forestry (live layer) | current, pulled 2026-12 |
+| Transport structures | NYC Planimetrics | 2022 |
+| Borough and tract boundaries | Census TIGER | 2020 |
+| Tract income | ACS 5-year | 2020-2024 |
+| Heat Vulnerability Index | NYC DOHMH | release year per raw.source_log |
+| Weather (TMY) | typical meteorological year | multi-year composite |
+| NAIP imagery | Planetary Computer STAC (catalogue only) | 2017, 2019, 2022 full; 2024 partial; 2025 one tile |
+| Visual check ortho | NYS orthos (XYZ) | spring 2018 |
+
+Footprints and tree points are newer than the LiDAR. Buildings with construction_year after 2017 are skipped in roof fitting, and tree points only rescue small canopy patches that already exist in the 2017 CHM.
 
 ## Layout
 

@@ -36,6 +36,23 @@ dsm_fill_m    = 2         # max gap filled in the DSM; larger gaps take the DTM 
 block_px      = 2048      # mosaic block size
 workers       = 3         # parallel tile processes (about 1-2 GB RAM each)
 
+[roofs]
+id_column       = "bin"   # raw.buildings column copied to the faces
+year_column     = "construction_year"
+survey_year     = 2017    # buildings built later are skipped (no roof in the LiDAR)
+inset_m         = 0.5     # footprint shrunk by this much (walls, offsets)
+min_height_m    = 2.0     # roof cells at least this far above ground
+max_multi_share = 0.5     # cells with more multi-return pulses are trees, not roof
+min_face_m2     = 5.0     # smallest roof face kept
+ransac_dist_m   = 0.15    # max distance from a plane for a cell to belong to it
+ransac_iter     = 1000
+max_faces       = 20      # per building
+merge_rmse_m    = 0.08    # touching faces joined when one plane fits both this well
+min_width_m     = 1.5     # narrower strips (parapets, roof edges) are not faces
+flat_deg        = 5.0     # faces flatter than this have no aspect
+tile_size_m     = 500     # buildings grouped by centroid into tiles of this size
+workers         = 3
+
 [paths]
 data_dir = "data"         # relative to the repo root, or an absolute path
 
