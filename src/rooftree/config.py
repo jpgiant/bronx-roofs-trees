@@ -117,6 +117,56 @@ class Roofs(BaseModel):
         return v
 
 
+class Solar(BaseModel):
+    sample_m: float = 2.0
+    max_dist_m: float = 150.0
+    directions: int = 36
+    horizon_cell_m: float = 1.0
+    point_offset_m: float = 0.3
+    albedo: float = 0.2
+    leaf_on_months: list[int] = [5, 6, 7, 8, 9, 10]
+    tree_block_leaf_on: float = 1.0
+    tree_block_leaf_off: float = 0.5
+    max_slope_deg: float = 45.0
+    min_area_m2: float = 10.0
+    max_off_south_deg: float = 90.0
+    fill_flat: float = 0.7
+    fill_sloped: float = 0.85
+    efficiency: float = 0.20
+    system_loss: float = 0.14
+    tile_size_m: float = 500
+    workers: int = 3
+
+    @field_validator("sample_m", "max_dist_m", "horizon_cell_m", "tile_size_m")
+    @classmethod
+    def _positive(cls, v):
+        if v <= 0:
+            raise ValueError(f"must be > 0: {v}")
+        return v
+
+    @field_validator(
+        "albedo",
+        "tree_block_leaf_on",
+        "tree_block_leaf_off",
+        "fill_flat",
+        "fill_sloped",
+        "efficiency",
+        "system_loss",
+    )
+    @classmethod
+    def _share(cls, v):
+        if not 0 <= v <= 1:
+            raise ValueError(f"must be between 0 and 1: {v}")
+        return v
+
+    @field_validator("directions")
+    @classmethod
+    def _directions(cls, v):
+        if v < 4:
+            raise ValueError(f"directions must be >= 4: {v}")
+        return v
+
+
 class Paths(BaseModel):
     data_dir: str = "data"
 
@@ -171,6 +221,7 @@ class Settings(BaseModel):
     area: Area
     grid: Grid
     roofs: Roofs = Roofs()
+    solar: Solar = Solar()
     paths: Paths = Paths()
     sources: Sources
     lidar: Lidar

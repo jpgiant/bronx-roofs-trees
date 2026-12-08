@@ -53,6 +53,26 @@ flat_deg        = 5.0     # faces flatter than this have no aspect
 tile_size_m     = 500     # buildings grouped by centroid into tiles of this size
 workers         = 3
 
+[solar]
+sample_m        = 2.0     # sample point spacing on each roof face
+max_dist_m      = 150.0   # horizon search distance
+directions      = 36      # horizon directions (every 10 degrees)
+horizon_cell_m  = 1.0     # obstacle grid for the horizon search (block maximum of the DSM)
+point_offset_m  = 0.3     # sample height above the roof surface
+albedo          = 0.2     # ground reflectance
+leaf_on_months  = [5, 6, 7, 8, 9, 10]
+tree_block_leaf_on  = 1.0 # share of sun blocked by a crown in leaf-on months
+tree_block_leaf_off = 0.5 # same for bare branches
+max_slope_deg   = 45.0    # steeper faces are not usable for panels
+min_area_m2     = 10.0    # smallest usable face (map area)
+max_off_south_deg = 90.0  # sloped faces must face within this angle of south
+fill_flat       = 0.7     # panel share of a flat face (row spacing, setbacks)
+fill_sloped     = 0.85    # panel share of a sloped face (along the slope)
+efficiency      = 0.20    # module efficiency
+system_loss     = 0.14    # wiring, inverter, soiling, temperature
+tile_size_m     = 500
+workers         = 3
+
 [paths]
 data_dir = "data"         # relative to the repo root, or an absolute path
 

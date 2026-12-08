@@ -25,6 +25,7 @@ rooftree lidar               # COPC tiles to data/raw/laz
 rooftree grid tiles          # per-tile ground, surface and multi-return rasters
 rooftree grid mosaic         # data/grid/bronx_{dtm,dsm,ndsm,chm}.tif (COG, EPSG:6538, 0.5 m)
 rooftree roofs               # roof faces per building -> geom.roof_faces
+rooftree solar               # yearly kWh per face, with and without trees -> results.roof_solar
 ```
 
 `grid mosaic --keep-work` keeps the gap-filled DTM/DSM in `data/grid/work`; a later
@@ -99,6 +100,41 @@ Buildings built after 2017 (3.5% of footprint area) have no LiDAR roof. 14 faces
 (255 m2) steeper than 60 degrees are wall slivers on curved buildings and fall out of
 the solar slope limit.
 
+### Solar
+
+Each roof face is sampled every 2 m. From every sample point (0.3 m above the roof) a
+horizon is traced in 36 directions up to 150 m over two surfaces: the DSM, and the DSM
+with canopy cells set to ground. Cells on or below the face's own plane do not count.
+Hourly sun positions from the PVGIS TMY file (pvlib) are compared with both horizons:
+the sun is blocked when its elevation is below the horizon in its direction. Light on
+the face = direct light (cosine of the incidence angle, zero when blocked) + sky light
+(isotropic, scaled by the open share of the sky) + ground reflection (albedo 0.2).
+
+- Trees block all direct light May-October and half of it November-April (bare branches).
+- Usable faces: slope <= 45 degrees, >= 10 m2, flat or facing within 90 degrees of south.
+- Panel area: 70% of a flat face (panels laid flat, row gaps, setbacks), 85% of a sloped face.
+- Electricity: 20% module efficiency, 14% system losses.
+- Buildings built after 2017 are `not_assessed` in `results.building_solar`.
+
+`results.roof_solar_map` joins the values to the face polygons for QGIS (`id` is unique).
+
+Full run (485 tiles, 4.6 min, TMY GHI 1,460 kWh/m2/yr): 136,173 of 202,427 faces usable,
+8.23 km2 of panels, 1,770 GWh/yr with trees and 1,775 GWh/yr without (tree loss 0.29%).
+Median usable face 1,299 kWh/m2/yr against 1,460 open sky; 861 usable faces lose 10% or
+more to trees, mostly houses with crowns on their south side.
+
+| Face class | Faces | Map area m2 |
+|---|---|---|
+| usable | 136,173 | 11,483,141 |
+| north-facing | 38,366 | 1,216,251 |
+| under 10 m2 | 26,642 | 203,960 |
+| steeper than 45 degrees | 1,246 | 30,793 |
+
+Known limits: crowns within 1.5 m of a footprint are not in the CHM (wall-sliver rule), so
+their shade counts as building shade and tree loss is a lower bound. Roof cells under
+overhanging crowns were dropped in roof fitting, so the most shaded roof parts have no
+face. Panels on flat roofs are modelled lying flat; tilted racks would yield more.
+
 ## Data vintages
 
 | Dataset | Source | Date |
@@ -109,8 +145,8 @@ the solar slope limit.
 | Transport structures | NYC Planimetrics | 2022 |
 | Borough and tract boundaries | Census TIGER | 2020 |
 | Tract income | ACS 5-year | 2020-2024 |
-| Heat Vulnerability Index | NYC DOHMH | release year per raw.source_log |
-| Weather (TMY) | typical meteorological year | multi-year composite |
+| Heat Vulnerability Index | NYC DOHMH, by ZIP code area (ZCTA) | 2020 |
+| Weather (TMY) | PVGIS TMY (EU JRC), Bronx centre 40.85 N, 73.86 W | typical months from a multi-year record |
 | NAIP imagery | Planetary Computer STAC (catalogue only) | 2017, 2019, 2022 full; 2024 partial; 2025 one tile |
 | Visual check ortho | NYS orthos (XYZ) | spring 2018 |
 

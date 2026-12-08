@@ -153,6 +153,33 @@ def cmd_roofs(args, settings) -> int:
     return 0
 
 
+def cmd_solar(args, settings) -> int:
+    from rooftree import solar
+
+    try:
+        s = solar.make_solar(settings, args.limit, args.workers, args.restart)
+    except psycopg.OperationalError as e:
+        return _conn_error(e)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(
+        f"solar: {s['faces']:,} faces, {s['usable_faces']:,} usable "
+        f"({s['usable_km2']} km2 panels), "
+        f"{s['gwh_year']} GWh/yr with trees, {s['gwh_year_no_trees']} GWh/yr without "
+        f"(tree loss {s['tree_loss_pct']}%) ({s['minutes']} min)"
+    )
+    print(
+        f"median kWh/m2/yr: usable faces {s['median_kwh_m2']}, open sky {s['median_open_kwh_m2']} "
+        f"(TMY GHI {s['ghi_year_kwh_m2']}); usable faces losing >= 10% to trees: "
+        f"{s['faces_tree_loss_10pct']:,}"
+    )
+    if s["failed"]:
+        print(f"failed: {len(s['failed'])} tiles (see results.solar_tiles.error)")
+        return 1
+    return 0
+
+
 def cmd_config(args, settings) -> int:
     print(settings.model_dump_json(indent=2))
     return 0
@@ -200,6 +227,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rf.add_argument("--workers", type=int, help="parallel processes; default from settings")
     p_rf.add_argument("--restart", action="store_true", help="clear earlier results first")
     p_rf.set_defaults(func=cmd_roofs)
+
+    p_so = sub.add_parser("solar", help="yearly solar energy per roof face, with and without trees")
+    p_so.add_argument("--limit", type=int, help="process at most this many tiles")
+    p_so.add_argument("--workers", type=int, help="parallel processes; default from settings")
+    p_so.add_argument("--restart", action="store_true", help="clear earlier results first")
+    p_so.set_defaults(func=cmd_solar)
 
     sub.add_parser("config", help="print resolved settings").set_defaults(func=cmd_config)
     return p
