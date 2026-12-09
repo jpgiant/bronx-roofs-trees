@@ -21,6 +21,7 @@ INGEST_STEPS = [
     "hvi",
     "weather",
     "naip",
+    "landcover",
 ]
 
 
@@ -223,6 +224,69 @@ def cmd_trees(args, settings) -> int:
     return 0
 
 
+def _ml_errors(fn):
+    """Run fn() and turn connection and pipeline errors into exit codes."""
+    try:
+        return fn(), 0
+    except psycopg.OperationalError as e:
+        return None, _conn_error(e)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return None, 1
+
+
+def cmd_ml_naip(args, settings) -> int:
+    from rooftree import ml
+
+    year = args.year or settings.ml.train_year
+    s, rc = _ml_errors(lambda: ml.make_naip(settings, year, args.workers))
+    if rc:
+        return rc
+    dates = " to ".join(s["dates"]) if s["dates"] else "unknown dates"
+    print(
+        f"naip {s['year']}: {s['tiles']} tiles ({s['downloaded_mb']:,} MB downloaded now), "
+        f"{s['bands']} bands, {s['gsd_m']:g} m, flown {dates} -> {s['file']} ({s['minutes']} min)"
+    )
+    return 0
+
+
+def cmd_ml_labels(args, settings) -> int:
+    from rooftree import ml
+
+    s, rc = _ml_errors(lambda: ml.make_labels(settings))
+    if rc:
+        return rc
+    print(
+        f"labels: {s['cells']:,} cells, canopy {s['canopy_pct']}% of labelled cells, "
+        f"ignored {s['ignore_pct']}% -> {s['file']} ({s['minutes']} min)"
+    )
+    for name, b in s["blocks"].items():
+        print(f"  {name}: {b['blocks']} blocks, canopy {b['canopy_pct']}%")
+    return 0
+
+
+def cmd_ml_lc_check(args, settings) -> int:
+    from rooftree import ml
+
+    s, rc = _ml_errors(lambda: ml.make_lc_check(settings))
+    if rc:
+        return rc
+    c = s["cells"]
+    print(
+        f"canopy on {s['land_km2']} km2 land: CHM {s['chm_canopy_pct']}%, "
+        f"land cover {s['lc_canopy_pct']}% ({s['minutes']} min)"
+    )
+    print(
+        f"  cells: IoU {c['iou']}%, precision {c['precision']}% (CHM canopy also in land cover), "
+        f"recall {c['recall']}% (land cover canopy found by CHM), F1 {c['f1']}%"
+    )
+    print(
+        f"  tracts: {s['tracts']}, r {s['tract_r']}, "
+        f"mean absolute difference {s['tract_mean_abs_diff']} points"
+    )
+    return 0
+
+
 def cmd_config(args, settings) -> int:
     print(settings.model_dump_json(indent=2))
     return 0
@@ -285,6 +349,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--stats-only", action="store_true", help="skip crowns; rebuild the tract tables only"
     )
     p_tr.set_defaults(func=cmd_trees)
+
+    p_ml = sub.add_parser("ml", help="canopy model inputs: NAIP, labels, land cover check")
+    ml_sub = p_ml.add_subparsers(dest="ml_command", required=True)
+    p_mn = ml_sub.add_parser("naip", help="download one NAIP year and warp it to the project grid")
+    p_mn.add_argument("--year", type=int, help="NAIP year; default the training year")
+    p_mn.add_argument("--workers", type=int, help="parallel downloads; default from settings")
+    p_mn.set_defaults(func=cmd_ml_naip)
+    ml_sub.add_parser(
+        "labels", help="LiDAR canopy labels on the NAIP grid and train/val/test blocks"
+    ).set_defaults(func=cmd_ml_labels)
+    ml_sub.add_parser(
+        "lc-check", help="CHM canopy vs NYC 2017 land cover, per cell and per tract"
+    ).set_defaults(func=cmd_ml_lc_check)
 
     sub.add_parser("config", help="print resolved settings").set_defaults(func=cmd_config)
     return p

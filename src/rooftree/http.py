@@ -46,16 +46,37 @@ def get_json(
         raise RuntimeError(f"not JSON from {url} (HTTP {r.status_code}): {body}") from None
 
 
-def download(s: requests.Session, url: str, dest: Path, refresh: bool = False) -> Path:
-    """Stream url to dest; reuse an existing file unless refresh is set."""
+def download(
+    s: requests.Session, url: str, dest: Path, refresh: bool = False, progress: bool = False
+) -> Path:
+    """Stream url to dest; reuse an existing file unless refresh is set.
+
+    A leftover .part file is resumed with a Range request when the server supports it.
+    progress prints MB done and speed on one line.
+    """
     if dest.exists() and not refresh:
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     # .part until complete, so an interrupted download is never taken as finished
     tmp = dest.with_suffix(dest.suffix + ".part")
-    r = _retry(lambda: s.get(url, stream=True, timeout=TIMEOUT), tries=4, wait=10)
-    with r, open(tmp, "wb") as f:
+    have = tmp.stat().st_size if tmp.exists() and not refresh else 0
+    headers = {"Range": f"bytes={have}-"} if have else {}
+    r = _retry(lambda: s.get(url, stream=True, timeout=TIMEOUT, headers=headers), tries=4, wait=10)
+    if r.status_code != 206:
+        have = 0  # server sent the whole file
+    total = have + int(r.headers.get("Content-Length", 0) or 0)
+    done, t0, shown = have, time.time(), 0.0
+    with r, open(tmp, "ab" if have else "wb") as f:
         for chunk in r.iter_content(chunk_size=1 << 20):
             f.write(chunk)
+            done += len(chunk)
+            now = time.time()
+            if progress and now - shown >= 5:
+                shown = now
+                mbs = (done - have) / 1e6 / max(now - t0, 1e-6)
+                of = f" of {total / 1e6:,.0f}" if total else ""
+                print(f"  {dest.name}: {done / 1e6:,.0f}{of} MB, {mbs:.2f} MB/s   ", end="\r")
+    if progress:
+        print(" " * 80, end="\r")
     tmp.replace(dest)
     return dest

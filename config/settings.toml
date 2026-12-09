@@ -90,6 +90,22 @@ tile_size_m     = 500
 margin_m        = 20      # read around each tile so crowns are whole at the edges
 workers         = 3
 
+[ml]
+train_year      = 2017    # NAIP year matching the LiDAR (labels)
+apply_year      = 2022    # NAIP year for the canopy update
+naip_state      = "ny"    # NAIP flight used (NJ flies the same edge tiles on other dates)
+label_min_share = 0.5     # CHM canopy share of a NAIP cell for label 1
+valid_min_share = 0.5     # cells with less CHM coverage are ignored
+edge_ignore_m   = 1.5     # ring around footprints ignored (canopy removed there in the CHM)
+structure_ignore_m = 2.0  # bridges and viaducts grown by this much, ignored
+block_m         = 1000    # split blocks (train / validation / test)
+min_land_share  = 0.1     # blocks with less land inside the borough are dropped
+splits          = [0.7, 0.15, 0.15]
+strata          = 5       # canopy-share groups split separately
+seed            = 42
+canopy_class    = 1       # tree canopy code in the NYC land cover
+workers         = 4       # parallel NAIP downloads
+
 [paths]
 data_dir = "data"         # relative to the repo root, or an absolute path
 
@@ -110,6 +126,8 @@ acs_api     = "https://api.census.gov/data"
 acs_year    = 2024                                  # ACS 5-year release
 acs_vars    = ["B19013_001E", "B01003_001E"]        # median household income, population
 stac_api    = "https://planetarycomputer.microsoft.com/api/stac/v1"
+# NYC land cover 2017, 6 in (UVM SAL), citywide zip, EPSG:2263
+landcover   = "https://data.cityofnewyork.us/download/he6d-2qns/application/zip"
 
 [lidar]
 survey       = "2017 NYC Topobathy Lidar (NOAA 9306)"

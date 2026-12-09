@@ -27,6 +27,10 @@ rooftree grid mosaic         # data/grid/bronx_{dtm,dsm,ndsm,chm}.tif (COG, EPSG
 rooftree roofs               # roof faces per building -> geom.roof_faces
 rooftree solar               # yearly kWh per face, with and without trees -> results.roof_solar
 rooftree trees               # treetops, crowns, tract canopy and priority -> results.tract_stats
+rooftree ingest --only landcover   # NYC 2017 land cover (6 in) clipped -> data/landcover
+rooftree ml lc-check         # CHM canopy vs land cover -> results.tract_landcover
+rooftree ml naip             # NAIP 2017 mosaic on the project grid -> data/ml/naip_2017.tif
+rooftree ml labels           # LiDAR canopy labels + train/val/test blocks -> ml.blocks
 ```
 
 `grid mosaic --keep-work` keeps the gap-filled DTM/DSM in `data/grid/work`; a later
@@ -186,6 +190,52 @@ large trees. Young trees under 3 m in 2017 are not detected. Street-tree points 
 2026 layer filtered back to 2017, so trees removed before 2026 are missing from the check.
 The priority score leans on HVI because HVI already holds green space and poverty.
 
+### Canopy model inputs
+
+NAIP tiles of one year are downloaded from Planetary Computer and warped (bilinear, bands
+1-4: red, green, blue, NIR) onto one EPSG:6538 grid at the NAIP pixel size; the training
+year sets the grid and later years reuse it cell for cell. NAIP 2017 for New York is 1 m
+(11 tiles, flown 9 Aug - 10 Sep 2017), so the model works at 1 m and newer 0.6 m years are
+resampled to 1 m. Only the New York flight is used (`naip_state`): New Jersey flies the
+same edge tiles on other dates.
+
+Labels on that grid: 1 where at least half of a NAIP cell is CHM canopy, 0 otherwise,
+255 = ignore: the 1.5 m ring around building footprints and bridges grown by 2 m (canopy
+removed there in the CHM on purpose), cells less than half covered by the CHM, no image,
+and outside the borough.
+
+`ml.blocks`: 1 km blocks with at least 10% land in the borough, ranked by canopy share
+into five strata; each stratum is split 70/15/15 into train, val and test (seed 42), so
+all three sets hold leafy and bare areas and test blocks are never seen in training.
+Blocks are plain squares, so edge blocks reach over the Harlem River and into Manhattan;
+cells there are 255 and do not count. Training chips are cut fully inside one block, so
+no chip spans two splits.
+
+`ml lc-check` compares the CHM canopy with the NYC 2017 land cover (6 in, UVM Spatial
+Analysis Lab, 98% overall accuracy) on the 0.5 m CHM grid: a cell is land cover canopy
+when at least half of it is class 1. The land cover was built from the same 2017 LiDAR
+plus 2016 imagery, maps canopy from 8 ft (2.4 m) and keeps crowns that overhang roofs
+and roads, so it is a strong check of the CHM rules but not an independent survey.
+
+Results (110.0 km2 land, 0.5 m cells):
+
+| Check | Value |
+|---|---|
+| Canopy share, CHM / land cover | 21.1% / 24.8% |
+| Precision / recall (CHM vs land cover) | 89.2% / 75.8% |
+| IoU / F1 | 69.4% / 81.9% |
+| Cells per 100 land cells: both / CHM only / land cover only / neither | 18.8 / 2.3 / 6.0 / 72.9 |
+| Tract canopy %, Pearson r (361 tracts) | 0.994 |
+| Tract canopy %, mean absolute difference | 3.2 points |
+
+The CHM is conservative: what it calls canopy is nearly always canopy in the land cover,
+but it misses about a quarter of it, mostly crowns over roofs and roads (removed on purpose
+by the footprint ring) and low trees under 2-3 m. Tract rankings are almost the same.
+
+Labels (`data/ml/labels_2017.tif`, 1 m): 216.7 M cells, 57.0% ignore (about 49 points of
+that is outside the borough, so about 85% of borough land is labelled), canopy 26.5% of
+labelled cells. Blocks: train 99 (canopy 26.9%), val 20 (24.4%), test 20 (26.3%).
+
 ## Data vintages
 
 | Dataset | Source | Date |
@@ -197,6 +247,8 @@ The priority score leans on HVI because HVI already holds green space and povert
 | Borough and tract boundaries | Census TIGER | 2020 |
 | Tract income | ACS 5-year | 2020-2024 |
 | Heat Vulnerability Index | NYC DOHMH, by ZIP code area (ZCTA) | 2020 |
+| Land cover | NYC Open Data, UVM SAL (6 in) | LiDAR May 2017, imagery 2016 |
+| Aerial imagery | NAIP via Planetary Computer, NY flight, 1 m in 2017 | Aug-Sep 2017 (labels), 2022 (update) |
 | Weather (TMY) | PVGIS TMY (EU JRC), Bronx centre 40.85 N, 73.86 W | typical months from a multi-year record |
 | NAIP imagery | Planetary Computer STAC (catalogue only) | 2017, 2019, 2022 full; 2024 partial; 2025 one tile |
 | Visual check ortho | NYS orthos (XYZ) | spring 2018 |

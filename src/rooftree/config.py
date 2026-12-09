@@ -201,6 +201,44 @@ class Trees(BaseModel):
         return v
 
 
+class Ml(BaseModel):
+    train_year: int = 2017
+    apply_year: int = 2022
+    naip_state: str = "ny"
+    label_min_share: float = 0.5
+    valid_min_share: float = 0.5
+    edge_ignore_m: float = 1.5
+    structure_ignore_m: float = 2.0
+    block_m: float = 1000
+    min_land_share: float = 0.1
+    splits: list[float] = [0.7, 0.15, 0.15]
+    strata: int = 5
+    seed: int = 42
+    canopy_class: int = 1
+    workers: int = 4
+
+    @field_validator("label_min_share", "valid_min_share", "min_land_share")
+    @classmethod
+    def _share(cls, v):
+        if not 0 <= v <= 1:
+            raise ValueError(f"must be between 0 and 1: {v}")
+        return v
+
+    @field_validator("block_m")
+    @classmethod
+    def _positive(cls, v):
+        if v <= 0:
+            raise ValueError(f"must be > 0: {v}")
+        return v
+
+    @field_validator("splits")
+    @classmethod
+    def _splits(cls, v):
+        if len(v) != 3 or abs(sum(v) - 1) > 1e-6 or min(v) < 0:
+            raise ValueError(f"splits must be three shares summing to 1: {v}")
+        return v
+
+
 class Paths(BaseModel):
     data_dir: str = "data"
 
@@ -232,6 +270,7 @@ class Sources(BaseModel):
     acs_year: int
     acs_vars: list[str]
     stac_api: str
+    landcover: str = "https://data.cityofnewyork.us/download/he6d-2qns/application/zip"
 
 
 class Lidar(BaseModel):
@@ -257,6 +296,7 @@ class Settings(BaseModel):
     roofs: Roofs = Roofs()
     solar: Solar = Solar()
     trees: Trees = Trees()
+    ml: Ml = Ml()
     paths: Paths = Paths()
     sources: Sources
     lidar: Lidar

@@ -27,6 +27,7 @@ STEPS = [
     "hvi",
     "weather",
     "naip",
+    "landcover",
 ]
 CENSUS_KEY_URL = "https://api.census.gov/data/key_signup.html"
 
@@ -207,6 +208,96 @@ def step_naip(cfg: Settings, s, eng, area) -> str:
     return "naip: " + ", ".join(f"{y} ({k} tiles)" for y, k in years.items())
 
 
+LANDCOVER_EXT = (".tif", ".tiff", ".img", ".jp2")
+
+
+def landcover_members(names: list[str]) -> tuple[list[str], str]:
+    """Zip members to extract and the raster to open (first raster, with its sidecar files)."""
+    rasters = [n for n in names if n.lower().endswith(LANDCOVER_EXT)]
+    grids = [n for n in names if n.lower().endswith("hdr.adf")]
+    if rasters:
+        main = rasters[0]
+        stem = main.rsplit(".", 1)[0]
+        return [n for n in names if n.startswith(stem)], main
+    if grids:
+        folder = grids[0].rsplit("/", 1)[0]
+        return [n for n in names if n.startswith(folder + "/")], folder
+    raise RuntimeError(f"no raster in land cover zip: {names[:10]}")
+
+
+def step_landcover(cfg: Settings, s, eng, area) -> str:
+    import zipfile
+
+    import numpy as np
+    import rasterio
+    from osgeo import gdal
+    from rasterio.warp import transform_bounds
+    from rasterio.windows import Window, from_bounds
+
+    gdal.UseExceptions()
+    url = cfg.sources.landcover
+    raw = cfg.paths.raw / "landcover"
+    zpath = download(s, url, raw / "Land_Cover.zip", progress=True)
+    # read inside the zip: the citywide raster is ~75 GB uncompressed, too big to extract.
+    # Reads go strictly top to bottom in full-width strips aligned to the 64 x 64 blocks;
+    # a jump back inside a deflated zip member restarts decompression and is very slow.
+    with zipfile.ZipFile(zpath) as z:
+        _, main = landcover_members(z.namelist())
+    src = f"/vsizip/{zpath.as_posix()}/{main}"
+    out = cfg.paths.data / "landcover" / "bronx_landcover_2017.tif"
+    tmp = out.with_name("bronx_landcover_2017_strips.tif")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    for p in (out, tmp):
+        p.unlink(missing_ok=True)
+    blk, strip = 64, 1024
+    t0 = time.time()
+    with rasterio.Env(GDAL_CACHEMAX=512), rasterio.open(src) as ds:
+        crs = ds.crs.to_epsg()
+        b = transform_bounds(f"EPSG:{cfg.area.crs}", ds.crs, *area.total_bounds)
+        w = from_bounds(*b, transform=ds.transform)
+        # window snapped outwards to whole blocks
+        c0 = max(0, int(w.col_off // blk * blk))
+        r0 = max(0, int(w.row_off // blk * blk))
+        c1 = min(ds.width, int(-(-(w.col_off + w.width) // blk) * blk))
+        r1 = min(ds.height, int(-(-(w.row_off + w.height) // blk) * blk))
+        win = Window(c0, r0, c1 - c0, r1 - r0)
+        prof = {
+            "driver": "GTiff",
+            "dtype": "uint8",
+            "count": 1,
+            "width": int(win.width),
+            "height": int(win.height),
+            "crs": ds.crs,
+            "transform": ds.window_transform(win),
+            "nodata": ds.nodata,
+            "tiled": True,
+            "blockxsize": 512,
+            "blockysize": 512,
+            "compress": "deflate",
+            "BIGTIFF": "YES",
+        }
+        print(f"  clipping {win.width:,} x {win.height:,} cells from the zip (rows from {r0:,})")
+        with rasterio.open(tmp, "w", **prof) as dst:
+            for r in range(0, int(win.height), strip):
+                n = min(strip, int(win.height) - r)
+                a = ds.read(1, window=Window(c0, r0 + r, win.width, n))
+                dst.write(a.astype(np.uint8), 1, window=Window(0, r, win.width, n))
+                done = 100 * (r + n) / win.height
+                print(f"  {done:5.1f}%  {(time.time() - t0) / 60:.1f} min", end="\r", flush=True)
+        print()
+        res = abs(ds.transform.a)
+    gdal.Translate(
+        str(out),
+        str(tmp),
+        format="COG",
+        creationOptions=["COMPRESS=DEFLATE", "BIGTIFF=IF_SAFER", "NUM_THREADS=ALL_CPUS",
+                         "OVERVIEW_RESAMPLING=NEAREST"],
+    )
+    tmp.unlink()
+    log_source(eng, "landcover", url, None, f"NYC land cover 2017 6 in, EPSG:{crs}, {main}")
+    return f"landcover: {out.name} {win.width:,} x {win.height:,} cells of {res:g} (EPSG:{crs})"
+
+
 STEP_FUNCS = {
     "boundary": step_boundary,
     "tiles": step_tiles,
@@ -217,6 +308,7 @@ STEP_FUNCS = {
     "hvi": step_hvi,
     "weather": step_weather,
     "naip": step_naip,
+    "landcover": step_landcover,
 }
 
 
