@@ -17,6 +17,21 @@ pytest -q
 
 Settings live in `config/settings.toml`; credentials in `.env`.
 
+The canopy model needs PyTorch with CUDA and segmentation-models-pytorch (in
+`environment.yml`; about 3 GB). For an existing env:
+
+```
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
+pip install segmentation-models-pytorch
+```
+
+pip PyTorch ships its own OpenMP (libiomp5md.dll) next to conda-forge's libomp.dll; on
+Windows this stops Python with `OMP: Error #15`. Allow both for this env only:
+
+```
+conda env config vars set KMP_DUPLICATE_LIB_OK=TRUE
+```
+
 ## Pipeline
 
 ```
@@ -31,6 +46,15 @@ rooftree ingest --only landcover   # NYC 2017 land cover (6 in) clipped -> data/
 rooftree ml lc-check         # CHM canopy vs land cover -> results.tract_landcover
 rooftree ml naip             # NAIP 2017 mosaic on the project grid -> data/ml/naip_2017.tif
 rooftree ml labels           # LiDAR canopy labels + train/val/test blocks -> ml.blocks
+rooftree ml train            # U-Net on the train blocks -> data/ml/models/unet_2017.pt
+rooftree ml predict          # canopy probability -> data/ml/canopy_2017_prob.tif
+rooftree ml evaluate         # thresholds on val, scores on test -> results.ml_scores, canopy_2017.tif
+rooftree ml naip --year 2022 # later year on the same grid
+rooftree ml predict --year 2022
+rooftree ml change           # 2017 vs 2022 per cell and tract -> results.tract_canopy_change
+rooftree ingest --only canopy2021  # 2021 NYC land cover + 2017-2021 canopy change (reference)
+rooftree ml ref              # 2022 map and change vs the 2021 reference
+rooftree ml points           # check points to mark in QGIS; then: rooftree ml points --score
 ```
 
 `grid mosaic --keep-work` keeps the gap-filled DTM/DSM in `data/grid/work`; a later
@@ -192,11 +216,12 @@ The priority score leans on HVI because HVI already holds green space and povert
 
 ### Canopy model inputs
 
-NAIP tiles of one year are downloaded from Planetary Computer and warped (bilinear, bands
-1-4: red, green, blue, NIR) onto one EPSG:6538 grid at the NAIP pixel size; the training
+NAIP tiles of one year are downloaded from Planetary Computer and warped (bands 1-4: red,
+green, blue, NIR; bilinear at the same pixel size, average when the source is finer) onto one EPSG:6538 grid at the NAIP pixel size; the training
 year sets the grid and later years reuse it cell for cell. NAIP 2017 for New York is 1 m
 (11 tiles, flown 9 Aug - 10 Sep 2017), so the model works at 1 m and newer 0.6 m years are
-resampled to 1 m. Only the New York flight is used (`naip_state`): New Jersey flies the
+averaged to 1 m (NAIP 2022: 0.6 m, flown 19 Jul and 15 Sep 2022 in two parts). Only
+the New York flight is used (`naip_state`): New Jersey flies the
 same edge tiles on other dates.
 
 Labels on that grid: 1 where at least half of a NAIP cell is CHM canopy, 0 otherwise,
@@ -236,6 +261,123 @@ Labels (`data/ml/labels_2017.tif`, 1 m): 216.7 M cells, 57.0% ignore (about 49 p
 that is outside the borough, so about 85% of borough land is labelled), canopy 26.5% of
 labelled cells. Blocks: train 99 (canopy 26.9%), val 20 (24.4%), test 20 (26.3%).
 
+### Canopy model
+
+U-Net (segmentation-models-pytorch) with a ResNet-34 encoder pretrained on ImageNet; the
+NIR input channel starts from the RGB weights. Inputs are NAIP bands 1-4 scaled by the
+mean and std of the train blocks.
+
+- Training: 256 x 256 chips at random positions inside train blocks (chips with < 20%
+  labelled cells skipped), weighted by labelled cells per block; flips, 90 degree turns and
+  per-band gain/offset jitter (+-15%); BCE + Dice loss with 255 ignored; AdamW 1e-3 with
+  cosine decay, batch 8, mixed precision; 2,000 chips per epoch, up to 40 epochs, stop
+  after 8 without a better val IoU. Per-epoch log: `data/ml/models/unet_2017_log.csv`.
+- Validation: fixed 4 x 4 chip grid per val block, IoU at 0.5 picks the checkpoint.
+- Prediction: 1,024 px windows read with a 64 px margin (cropped after), so window edges
+  have context and no seams; cells outside the borough or without image are no-data.
+  Probability stored as percent (0-100).
+- Evaluation: thresholds for the U-Net and for NDVI (baseline) chosen on val blocks by
+  IoU, then scored once on test blocks against the LiDAR labels and against the NYC 2017
+  land cover (cells with >= 50% land cover canopy). The LiDAR labels are also scored
+  against the land cover (on their labelled cells), as a yardstick for what they can teach.
+
+Results (RTX 3050 Laptop 4 GB, 40 epochs in 21.6 min; prediction 0.5 min, evaluation 0.5 min):
+
+```mermaid
+xychart-beta
+    title "Validation IoU per epoch (%)"
+    x-axis "Epoch" 1 --> 40
+    y-axis "IoU (%)" 50 --> 70
+    line [52.6, 59.2, 59.3, 60.3, 62.3, 62.9, 63.8, 63.9, 63.0, 64.4, 64.1, 64.6, 65.5, 63.8, 65.7, 65.6, 64.7, 64.8, 65.3, 65.7, 65.7, 65.2, 66.4, 67.1, 66.6, 67.0, 67.9, 67.5, 67.4, 67.4, 68.2, 68.3, 68.3, 68.4, 67.9, 68.3, 68.4, 68.5, 68.3, 68.1]
+```
+
+```mermaid
+xychart-beta
+    title "Loss per epoch"
+    x-axis "Epoch" 1 --> 40
+    y-axis "BCE + Dice" 0.4 --> 0.8
+    line [0.704, 0.648, 0.627, 0.602, 0.594, 0.581, 0.558, 0.565, 0.561, 0.547, 0.54, 0.547, 0.535, 0.536, 0.533, 0.53, 0.519, 0.522, 0.518, 0.508, 0.511, 0.509, 0.504, 0.502, 0.495, 0.495, 0.493, 0.495, 0.49, 0.489, 0.482, 0.484, 0.479, 0.477, 0.479, 0.479, 0.474, 0.476, 0.472, 0.475]
+    line [0.788, 0.63, 0.617, 0.618, 0.575, 0.562, 0.547, 0.551, 0.546, 0.532, 0.531, 0.527, 0.516, 0.539, 0.517, 0.517, 0.525, 0.523, 0.518, 0.508, 0.509, 0.511, 0.502, 0.491, 0.498, 0.49, 0.477, 0.481, 0.486, 0.485, 0.473, 0.471, 0.472, 0.469, 0.497, 0.474, 0.469, 0.467, 0.477, 0.48]
+```
+
+Lines: train loss (first series) and validation loss (second). Validation loss starts
+higher at epoch 1, then sits at or just below train loss (train chips are augmented, so
+harder); the two fall together, so no overfitting.
+Best checkpoint: epoch 38, val IoU 68.5% at 0.5.
+
+Test blocks (20 blocks never used for training or choices), thresholds picked on val:
+U-Net 0.42, NDVI 0.43.
+
+| Model | Reference | IoU | Precision | Recall | F1 |
+|---|---|---|---|---|---|
+| U-Net | LiDAR labels | 68.8 | 75.2 | 88.9 | 81.5 |
+| NDVI | LiDAR labels | 52.8 | 63.8 | 75.5 | 69.1 |
+| U-Net | Land cover 2017 | **75.3** | 80.8 | 91.7 | 85.9 |
+| NDVI | Land cover 2017 | 59.1 | 70.4 | 78.8 | 74.3 |
+| LiDAR labels | Land cover 2017 | 74.8 | 87.8 | 83.5 | 85.6 |
+
+```mermaid
+xychart-beta
+    title "Test IoU against the NYC 2017 land cover (%)"
+    x-axis ["NDVI", "LiDAR labels", "U-Net"]
+    y-axis "IoU (%)" 0 --> 100
+    bar [59.1, 74.8, 75.3]
+```
+
+- The U-Net beats the NDVI baseline by 16 points: NDVI cannot separate lawns, fields and
+  cemeteries from trees.
+- Against the land cover the U-Net scores as high as its LiDAR labels, with the opposite
+  error: the labels are conservative (precision 87.8, recall 83.5), the U-Net generous
+  (precision 80.8, recall 91.7). The U-Net row also includes the building-edge cells the
+  labels leave out.
+- Canopy in `canopy_2017.tif`: 28.1% of the borough, against 24.8% in the land cover and
+  21.1% in the CHM (recall / precision = 1.13). Likely causes: mixed 1 m pixels at crown
+  edges, late-summer leaf-on imagery, shadows on grass. Borough canopy figures use the CHM
+  or the land cover; the model is used for change, where the same bias applies to both
+  years.
+- QGIS check: lawns, meadows, sports fields and roads are left out; the only false canopy
+  seen is thin streaks on open lawns (shadows of posts and poles). Street trees are
+  picked up. Crown edges come out slightly rounded and wide, and small gaps inside forest
+  are filled, the likely source of the extra canopy.
+
+### Canopy change
+
+The two U-Net maps are compared after the same clean-up: holes under 25 m2 inside canopy
+filled (shadowed gaps between crowns), patches under 10 m2 dropped. Lost and gained
+patches under 50 m2 count as unchanged.
+
+- NAIP 2022 is flown at 0.6 m and averaged to 1 m, so its crowns are crisper than the
+  native 1 m NAIP 2017; the model draws tighter crowns and opens crown gaps on 2022.
+  Part of the raw difference is therefore imagery, not trees.
+- Noise floor: canopy lost deep inside 2017 forest (>= 30 m from its edge) and canopy
+  gained deep inside 2017 open ground are taken as artefacts; their rates give the change
+  each tract would show from noise alone (`noise_pts`), and `adjusted_pts` is the change
+  beyond it. A tract counts as changed when `adjusted_pts` is at least 2 points.
+- Outputs: `results.tract_canopy_change`; `data/ml/canopy_change_2017_2022.tif`
+  (0 none, 1 kept, 2 lost, 3 gained); `data/ml/canopy_share_change_2017_2022.tif`
+  (10 m cells, change in percent points).
+- Checks: the 2022 map and the change map against the 2021 NYC land cover and its
+  2017-2021 canopy change (TNC / UVM SAL, 6 in); 200 random points (50 per change class)
+  marked by hand on NAIP 2017 and 2022.
+
+First results (provisional, before the reference check):
+
+| | 2017 | 2022 |
+|---|---|---|
+| NAIP pixel | 1 m native | 0.6 m, averaged to 1 m |
+| Prediction time | 0.5 min | 0.8 min |
+| U-Net canopy (after clean-up) | 28.1% | 25.4% |
+
+- Raw change -2.67 points; lost patches 6.03 km2, gained 2.94 km2.
+- Stable forest interior lost 3.57% and stable open interior gained 1.15%; noise floor
+  -0.17 points, adjusted change -2.5 points; 191 of 361 tracts lose beyond the 2-point
+  band, 6 gain. Top-20 priority tracts -1.57 points, others -2.82.
+- Not yet taken as tree loss. In QGIS, 2017 street-tree crowns are drawn larger than the
+  trees and 2022 crowns match NAIP 2022; forests are speckled with crown gaps in 2022.
+  The interior noise floor cannot see this edge effect, the loss is spread over most
+  tracts, and it grows with the amount of canopy: the signs of an imagery shift rather
+  than removals. The 2017-2021 TNC change map (LiDAR in both years) is the deciding check.
+
 ## Data vintages
 
 | Dataset | Source | Date |
@@ -248,7 +390,8 @@ labelled cells. Blocks: train 99 (canopy 26.9%), val 20 (24.4%), test 20 (26.3%)
 | Tract income | ACS 5-year | 2020-2024 |
 | Heat Vulnerability Index | NYC DOHMH, by ZIP code area (ZCTA) | 2020 |
 | Land cover | NYC Open Data, UVM SAL (6 in) | LiDAR May 2017, imagery 2016 |
-| Aerial imagery | NAIP via Planetary Computer, NY flight, 1 m in 2017 | Aug-Sep 2017 (labels), 2022 (update) |
+| Aerial imagery | NAIP via Planetary Computer, NY flight, 1 m in 2017, 0.6 m in 2022 | 9 Aug-10 Sep 2017 (labels); 19 Jul and 15 Sep 2022 (update) |
+| Land cover 2021 and canopy change 2017-2021 | TNC / UVM SAL on Zenodo (6 in, CC BY-NC-SA 4.0) | LiDAR and imagery 2021, imagery 2022 |
 | Weather (TMY) | PVGIS TMY (EU JRC), Bronx centre 40.85 N, 73.86 W | typical months from a multi-year record |
 | NAIP imagery | Planetary Computer STAC (catalogue only) | 2017, 2019, 2022 full; 2024 partial; 2025 one tile |
 | Visual check ortho | NYS orthos (XYZ) | spring 2018 |

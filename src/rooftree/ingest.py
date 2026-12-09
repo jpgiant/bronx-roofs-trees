@@ -28,6 +28,7 @@ STEPS = [
     "weather",
     "naip",
     "landcover",
+    "canopy2021",
 ]
 CENSUS_KEY_URL = "https://api.census.gov/data/key_signup.html"
 
@@ -298,6 +299,55 @@ def step_landcover(cfg: Settings, s, eng, area) -> str:
     return f"landcover: {out.name} {win.width:,} x {win.height:,} cells of {res:g} (EPSG:{crs})"
 
 
+def step_canopy2021(cfg: Settings, s, eng, area) -> str:
+    import numpy as np
+    import rasterio
+    from osgeo import gdal
+    from rasterio.enums import Resampling
+    from rasterio.warp import transform_bounds
+
+    gdal.UseExceptions()
+    raw = cfg.paths.raw / "landcover"
+    out_dir = cfg.paths.data / "landcover"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    msgs = []
+    for name, url, out in (
+        ("land cover 2021", cfg.sources.landcover_2021, "bronx_landcover_2021.tif"),
+        ("canopy change 2017-2021", cfg.sources.canopy_change_2021,
+         "bronx_canopychange_2017_2021.tif"),
+    ):
+        src = download(s, url, raw / url.split("/")[-1].split("?")[0], progress=True)
+        dst = out_dir / out
+        dst.unlink(missing_ok=True)
+        with rasterio.open(src) as ds:
+            b = transform_bounds(f"EPSG:{cfg.area.crs}", ds.crs, *area.total_bounds)
+        # source is a tiled COG, so a window copy is direct
+        gdal.Translate(
+            str(dst),
+            str(src),
+            projWin=[b[0], b[3], b[2], b[1]],
+            format="COG",
+            creationOptions=["COMPRESS=DEFLATE", "BIGTIFF=IF_SAFER", "NUM_THREADS=ALL_CPUS",
+                             "OVERVIEW_RESAMPLING=NEAREST"],
+        )
+        # value counts from a 1/8 read, to check class codes against the metadata
+        with rasterio.open(dst) as ds:
+            a = ds.read(1, out_shape=(ds.height // 8, ds.width // 8),
+                        resampling=Resampling.nearest)
+            vals, cnt = np.unique(a, return_counts=True)
+            share = {int(v): round(100 * c / a.size, 1) for v, c in zip(vals, cnt, strict=True)}
+            gds = gdal.Open(str(dst))  # kept in a variable so the band stays valid
+            cats = gds.GetRasterBand(1).GetCategoryNames() or []
+            gds = None
+            nod = ds.nodata
+        named = {v: (cats[v] if v < len(cats) and cats[v] else "") for v in share}
+        print(f"  {out}: nodata {nod}; values % of clip: "
+              + ", ".join(f"{v}{' ' + named[v] if named[v] else ''}={p}" for v, p in share.items()))
+        log_source(eng, "canopy2021", url, None, f"{name}, TNC/UVM SAL, CC BY-NC-SA 4.0")
+        msgs.append(out)
+    return "canopy2021: " + ", ".join(msgs)
+
+
 STEP_FUNCS = {
     "boundary": step_boundary,
     "tiles": step_tiles,
@@ -309,6 +359,7 @@ STEP_FUNCS = {
     "weather": step_weather,
     "naip": step_naip,
     "landcover": step_landcover,
+    "canopy2021": step_canopy2021,
 }
 
 

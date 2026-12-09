@@ -144,6 +144,7 @@ def _burn(gdf, shape, transform, bounds):
 def _cog(src: Path, dst: Path, resampling: str = "NEAREST") -> None:
     from osgeo import gdal
 
+    gdal.UseExceptions()
     gdal.Translate(
         str(dst),
         str(src),
@@ -235,13 +236,15 @@ def make_naip(cfg: Settings, year: int, workers: int | None = None) -> dict:
     gdal.BuildVRT(str(vrt), [str(d) for _, d in jobs.values()], bandList=[1, 2, 3, 4])
     if out.exists():
         out.unlink()
-    print(f"  warping {len(jobs)} tiles to {out.name} ({res:g} m) ...")
+    # finer source pixels are averaged into each cell; same-size pixels are interpolated
+    alg = "average" if float(items["gsd"].min()) < res - 1e-6 else "bilinear"
+    print(f"  warping {len(jobs)} tiles to {out.name} ({res:g} m, {alg}) ...")
     gdal.Warp(
         str(out),
         str(vrt),
         format="COG",
         dstSRS=f"EPSG:{cfg.area.crs}",
-        resampleAlg="bilinear",
+        resampleAlg=alg,
         dstNodata=0,
         multithread=True,
         warpMemoryLimit=1024,
@@ -263,6 +266,8 @@ def make_naip(cfg: Settings, year: int, workers: int | None = None) -> dict:
         "bands": bands,
         "downloaded_mb": round(mb),
         "gsd_m": res,
+        "source_gsd_m": float(items["gsd"].min()),
+        "resampling": alg,
         "dates": [str(dates.min())[:10], str(dates.max())[:10]] if len(dates) else None,
         "file": str(out),
         "minutes": round((time.time() - t0) / 60, 1),
@@ -286,6 +291,9 @@ def make_labels(cfg: Settings) -> dict:
     from rooftree import db
     from rooftree.grid import read_layer
 
+    from osgeo import gdal
+
+    gdal.UseExceptions()
     t0 = time.time()
     m = cfg.ml
     eng = db.engine(cfg.db)
@@ -445,6 +453,9 @@ def make_lc_check(cfg: Settings) -> dict:
     from rooftree import db
     from rooftree.trees import tract_land
 
+    from osgeo import gdal
+
+    gdal.UseExceptions()
     t0 = time.time()
     eng = db.engine(cfg.db)
     lc_path = landcover_path(cfg)

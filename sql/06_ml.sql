@@ -21,3 +21,34 @@ CREATE TABLE IF NOT EXISTS results.tract_landcover (
     lc_pct   double precision,             -- cells with >= 50% land cover canopy
     diff_pct double precision              -- chm_pct - lc_pct
 );
+
+-- U-Net and NDVI scores on the test blocks
+CREATE TABLE IF NOT EXISTS results.ml_scores (
+    model         text NOT NULL,           -- unet, ndvi, lidar_labels
+    reference     text NOT NULL,           -- labels (LiDAR) or landcover (NYC 2017)
+    split         text NOT NULL,
+    threshold     double precision,        -- unet probability or NDVI cut-off, picked on val
+    cells         bigint,
+    iou_pct       double precision,
+    precision_pct double precision,
+    recall_pct    double precision,
+    f1_pct        double precision,
+    created       timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (model, reference, split)
+);
+
+-- canopy change per tract between two U-Net maps (both cleaned the same way)
+CREATE TABLE IF NOT EXISTS results.tract_canopy_change (
+    geoid        text PRIMARY KEY,
+    year0        int,
+    year1        int,
+    land_m2      double precision,
+    canopy0_pct  double precision,
+    canopy1_pct  double precision,
+    lost_m2      double precision,         -- lost patches >= min_change_m2
+    gained_m2    double precision,
+    change_pts   double precision,         -- canopy1_pct - canopy0_pct
+    noise_pts    double precision,         -- change expected from stable-area noise
+    adjusted_pts double precision,         -- change_pts - noise_pts
+    beyond_noise boolean                   -- abs(adjusted_pts) >= min_change_pts
+);

@@ -239,6 +239,59 @@ class Ml(BaseModel):
         return v
 
 
+class Unet(BaseModel):
+    encoder: str = "resnet34"
+    encoder_weights: str = "imagenet"
+    chip_px: int = 256
+    chip_min_labelled: float = 0.2
+    eval_chips_per_side: int = 4
+    batch: int = 8
+    epochs: int = 40
+    chips_per_epoch: int = 2000
+    lr: float = 1e-3
+    weight_decay: float = 1e-4
+    patience: int = 8
+    jitter: float = 0.15
+    predict_block_px: int = 1024
+    predict_margin_px: int = 64
+    seed: int = 42
+
+    @field_validator("chip_px", "predict_block_px", "predict_margin_px")
+    @classmethod
+    def _multiple_of_32(cls, v):
+        if v <= 0 or v % 32:
+            raise ValueError(f"must be a positive multiple of 32: {v}")
+        return v
+
+    @field_validator("chip_min_labelled", "jitter")
+    @classmethod
+    def _unit(cls, v):
+        if not 0 <= v <= 1:
+            raise ValueError(f"must be between 0 and 1: {v}")
+        return v
+
+
+class Change(BaseModel):
+    hole_fill_m2: float = 25
+    min_patch_m2: float = 10
+    min_change_m2: float = 50
+    interior_m: float = 30
+    share_cell_px: int = 10
+    min_change_pts: float = 2.0
+    points_per_class: int = 50
+    seed: int = 42
+    ref_canopy_class: int = 1
+    ref_gain_code: int = 2
+    ref_loss_code: int = 3
+
+    @field_validator("hole_fill_m2", "min_patch_m2", "min_change_m2", "interior_m")
+    @classmethod
+    def _not_negative(cls, v):
+        if v < 0:
+            raise ValueError(f"must be >= 0: {v}")
+        return v
+
+
 class Paths(BaseModel):
     data_dir: str = "data"
 
@@ -271,6 +324,13 @@ class Sources(BaseModel):
     acs_vars: list[str]
     stac_api: str
     landcover: str = "https://data.cityofnewyork.us/download/he6d-2qns/application/zip"
+    landcover_2021: str = (
+        "https://zenodo.org/records/14053441/files/landcover_nyc_2021_6in.tif?download=1"
+    )
+    canopy_change_2021: str = (
+        "https://zenodo.org/records/14053441/files/"
+        "treecanopychange_nyc_2017_2021_6in.tif?download=1"
+    )
 
 
 class Lidar(BaseModel):
@@ -297,6 +357,8 @@ class Settings(BaseModel):
     solar: Solar = Solar()
     trees: Trees = Trees()
     ml: Ml = Ml()
+    unet: Unet = Unet()
+    change: Change = Change()
     paths: Paths = Paths()
     sources: Sources
     lidar: Lidar

@@ -32,6 +32,12 @@ dependencies:
   - pytest
   - ruff
   - pip
+  # canopy model; CUDA build of torch from the PyTorch index
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu130
+      - torch
+      - torchvision
+      - segmentation-models-pytorch
 variables:
   # keeps packages in %APPDATA%\Python out of this env
   PYTHONNOUSERSITE: "1"

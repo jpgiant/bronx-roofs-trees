@@ -22,6 +22,7 @@ INGEST_STEPS = [
     "weather",
     "naip",
     "landcover",
+    "canopy2021",
 ]
 
 
@@ -245,7 +246,8 @@ def cmd_ml_naip(args, settings) -> int:
     dates = " to ".join(s["dates"]) if s["dates"] else "unknown dates"
     print(
         f"naip {s['year']}: {s['tiles']} tiles ({s['downloaded_mb']:,} MB downloaded now), "
-        f"{s['bands']} bands, {s['gsd_m']:g} m, flown {dates} -> {s['file']} ({s['minutes']} min)"
+        f"{s['bands']} bands, {s['gsd_m']:g} m (source {s['source_gsd_m']:g} m, "
+        f"{s['resampling']}), flown {dates} -> {s['file']} ({s['minutes']} min)"
     )
     return 0
 
@@ -289,6 +291,143 @@ def cmd_ml_lc_check(args, settings) -> int:
 
 def cmd_config(args, settings) -> int:
     print(settings.model_dump_json(indent=2))
+    return 0
+
+
+def _torch_missing() -> bool:
+    import importlib.util
+
+    mods = ("torch", "segmentation_models_pytorch")
+    missing = [m for m in mods if not importlib.util.find_spec(m)]
+    if missing:
+        print(f"missing packages: {', '.join(missing)} (see README, Setup)", file=sys.stderr)
+    return bool(missing)
+
+
+def cmd_ml_train(args, settings) -> int:
+    if _torch_missing():
+        return 1
+    from rooftree import unet
+
+    s, rc = _ml_errors(lambda: unet.train(settings, args.epochs, args.batch))
+    if rc:
+        return rc
+    print(
+        f"train: {s['epochs_run']} epochs on {s['device']}, best epoch {s['best_epoch']} "
+        f"(val IoU {s['val_iou']}% at 0.5) -> {s['model']} ({s['minutes']} min)"
+    )
+    print(f"  log: {s['log']}")
+    return 0
+
+
+def cmd_ml_predict(args, settings) -> int:
+    if _torch_missing():
+        return 1
+    from rooftree import unet
+
+    s, rc = _ml_errors(lambda: unet.predict(settings, args.year))
+    if rc:
+        return rc
+    print(f"predict {s['year']}: {s['prob_file']} ({s['minutes']} min)")
+    if s.get("canopy_file"):
+        print(
+            f"  canopy {s['canopy_pct']}% at threshold {s['threshold']:g} -> {s['canopy_file']}"
+        )
+    else:
+        print("  no threshold yet: run `rooftree ml evaluate` for the 1/0 canopy map")
+    return 0
+
+
+def cmd_ml_evaluate(args, settings) -> int:
+    if _torch_missing():
+        return 1
+    from rooftree import unet
+
+    s, rc = _ml_errors(lambda: unet.evaluate(settings))
+    if rc:
+        return rc
+    print(
+        f"evaluate: {s['val_blocks']} val / {s['test_blocks']} test blocks; thresholds "
+        f"U-Net {s['threshold']:g}, NDVI {s['ndvi_threshold']:g} (picked on val) "
+        f"({s['minutes']} min)"
+    )
+    print(f"  {'model':<13}{'reference':<11}{'IoU':>6}{'prec':>7}{'recall':>8}{'F1':>7}")
+    for r in s["scores"]:
+        v = [str(r[k]) for k in ("iou", "precision", "recall", "f1")]
+        print(f"  {r['model']:<13}{r['reference']:<11}{v[0]:>6}{v[1]:>7}{v[2]:>8}{v[3]:>7}")
+    print(f"  canopy {s['canopy_pct']}% -> {s['canopy_file']}")
+    return 0
+
+
+def cmd_ml_change(args, settings) -> int:
+    from rooftree import change
+
+    s, rc = _ml_errors(lambda: change.make_change(settings))
+    if rc:
+        return rc
+    y0, y1 = s["years"]
+    print(
+        f"change {y0}-{y1} on {s['land_km2']} km2: canopy {s['canopy0_pct']}% -> "
+        f"{s['canopy1_pct']}% ({s['change_pts']:+} points) ({s['minutes']} min)"
+    )
+    print(
+        f"  noise floor: stable forest lost {s['stable_forest_loss_pct']}%, stable open "
+        f"gained {s['stable_open_gain_pct']}% -> {s['noise_pts']:+} points; "
+        f"adjusted {s['adjusted_pts']:+} points"
+    )
+    print(f"  patches >= min size: lost {s['lost_km2']} km2, gained {s['gained_km2']} km2")
+    print(
+        f"  tracts: {s['tracts']}, beyond noise: {s['tracts_loss']} loss, "
+        f"{s['tracts_gain']} gain; mean adjusted change top-20 priority "
+        f"{s['top20_priority_adjusted_pts']} vs others {s['other_adjusted_pts']} points"
+    )
+    print(f"  -> {s['change_file']}\n  -> {s['share_file']}")
+    return 0
+
+
+def cmd_ml_points(args, settings) -> int:
+    from rooftree import change
+
+    if args.score:
+        s, rc = _ml_errors(lambda: change.score_points(settings))
+        if rc:
+            return rc
+        print(f"check points: {s['points']}")
+        for k, v in s.items():
+            if k.isdigit():
+                print(
+                    f"  {k}: {v['marked']} marked, agree {v['agree_pct']}%, IoU {v['iou']}%, "
+                    f"precision {v['precision']}%, recall {v['recall']}%"
+                )
+        for k, v in s["change_confirmed"].items():
+            print(f"  {k}: {v['marked']} marked both years, confirmed {v['confirmed_pct']}%")
+        return 0
+    s, rc = _ml_errors(lambda: change.make_points(settings))
+    if rc:
+        return rc
+    print(f"points: {s['points']} {s['per_class']} -> {s['file']}")
+    print("  mark truth0 (training year) and truth1 (apply year): 1 canopy, 0 not")
+    return 0
+
+
+def cmd_ml_ref(args, settings) -> int:
+    from rooftree import change
+
+    s, rc = _ml_errors(lambda: change.compare_ref(settings))
+    if rc:
+        return rc
+    lv = s["level"]
+    print(
+        f"vs 2021 land cover on {s['land_km2']} km2: canopy model {s['model_canopy_pct']}% vs "
+        f"reference {s['ref_canopy_2021_pct']}%; IoU {lv['iou']}%, precision "
+        f"{lv['precision']}%, recall {lv['recall']}% ({s['minutes']} min)"
+    )
+    for k in ("loss", "gain"):
+        v = s[k]
+        print(
+            f"  {k}: model {s['model_' + k + '_km2']} km2 vs reference 2017-2021 "
+            f"{s['ref_' + k + '_km2']} km2; precision {v['precision']}%, recall {v['recall']}%"
+        )
     return 0
 
 
@@ -350,7 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_tr.set_defaults(func=cmd_trees)
 
-    p_ml = sub.add_parser("ml", help="canopy model inputs: NAIP, labels, land cover check")
+    p_ml = sub.add_parser("ml", help="canopy model: NAIP, labels, checks, U-Net")
     ml_sub = p_ml.add_subparsers(dest="ml_command", required=True)
     p_mn = ml_sub.add_parser("naip", help="download one NAIP year and warp it to the project grid")
     p_mn.add_argument("--year", type=int, help="NAIP year; default the training year")
@@ -362,6 +501,25 @@ def build_parser() -> argparse.ArgumentParser:
     ml_sub.add_parser(
         "lc-check", help="CHM canopy vs NYC 2017 land cover, per cell and per tract"
     ).set_defaults(func=cmd_ml_lc_check)
+    p_mt = ml_sub.add_parser("train", help="train the U-Net on the train blocks")
+    p_mt.add_argument("--epochs", type=int, help="maximum epochs; default from settings")
+    p_mt.add_argument("--batch", type=int, help="chips per batch; default from settings")
+    p_mt.set_defaults(func=cmd_ml_train)
+    p_mp = ml_sub.add_parser("predict", help="canopy probability for one NAIP year")
+    p_mp.add_argument("--year", type=int, help="NAIP year; default the training year")
+    p_mp.set_defaults(func=cmd_ml_predict)
+    ml_sub.add_parser(
+        "evaluate", help="thresholds on val, scores on test vs labels and land cover"
+    ).set_defaults(func=cmd_ml_evaluate)
+    ml_sub.add_parser(
+        "change", help="canopy change per cell and tract between the two U-Net maps"
+    ).set_defaults(func=cmd_ml_change)
+    p_mpt = ml_sub.add_parser("points", help="check points for marking in QGIS")
+    p_mpt.add_argument("--score", action="store_true", help="score the marked points")
+    p_mpt.set_defaults(func=cmd_ml_points)
+    ml_sub.add_parser(
+        "ref", help="apply-year map and change vs the 2021 NYC land cover and change"
+    ).set_defaults(func=cmd_ml_ref)
 
     sub.add_parser("config", help="print resolved settings").set_defaults(func=cmd_config)
     return p

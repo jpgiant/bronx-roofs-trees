@@ -106,6 +106,37 @@ seed            = 42
 canopy_class    = 1       # tree canopy code in the NYC land cover
 workers         = 4       # parallel NAIP downloads
 
+[unet]
+encoder           = "resnet34"  # segmentation-models-pytorch encoder
+encoder_weights   = "imagenet"  # pretrained start; downloaded on first use
+chip_px           = 256       # training chip size (multiple of 32)
+chip_min_labelled = 0.2       # chips with fewer labelled cells are skipped
+eval_chips_per_side = 4       # fixed chip grid per val/test block
+batch             = 8
+epochs            = 40
+chips_per_epoch   = 2000      # random train chips per epoch
+lr                = 0.001     # AdamW start, cosine decay
+weight_decay      = 0.0001
+patience          = 8         # stop after this many epochs without a better val IoU
+jitter            = 0.15      # brightness/contrast jitter per band
+predict_block_px  = 1024      # prediction window (multiple of 32)
+predict_margin_px = 64        # context read around each window, then cropped
+seed              = 42
+
+[change]
+hole_fill_m2   = 25      # holes inside canopy filled (gaps between crowns)
+min_patch_m2   = 10      # smaller canopy patches dropped, both years
+min_change_m2  = 50      # smaller lost/gained patches count as unchanged
+interior_m     = 30      # stable areas: this far inside 2017 forest / open ground
+share_cell_px  = 10      # canopy share change cells (10 x 1 m)
+min_change_pts = 2.0     # tract change beyond the noise floor by at least this
+points_per_class = 50    # hand check points per change class
+seed           = 42
+# 2021 NYC land cover and 2017-2021 canopy change (TNC / UVM SAL, CC BY-NC-SA 4.0)
+ref_canopy_class = 1
+ref_gain_code  = 2
+ref_loss_code  = 3
+
 [paths]
 data_dir = "data"         # relative to the repo root, or an absolute path
 
@@ -128,6 +159,8 @@ acs_vars    = ["B19013_001E", "B01003_001E"]        # median household income, p
 stac_api    = "https://planetarycomputer.microsoft.com/api/stac/v1"
 # NYC land cover 2017, 6 in (UVM SAL), citywide zip, EPSG:2263
 landcover   = "https://data.cityofnewyork.us/download/he6d-2qns/application/zip"
+landcover_2021 = "https://zenodo.org/records/14053441/files/landcover_nyc_2021_6in.tif?download=1"
+canopy_change_2021 = "https://zenodo.org/records/14053441/files/treecanopychange_nyc_2017_2021_6in.tif?download=1"
 
 [lidar]
 survey       = "2017 NYC Topobathy Lidar (NOAA 9306)"
