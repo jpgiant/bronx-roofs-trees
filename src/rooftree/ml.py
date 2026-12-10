@@ -283,6 +283,7 @@ def make_labels(cfg: Settings) -> dict:
     """LiDAR canopy labels on the training NAIP grid, then split blocks."""
     import geopandas as gpd
     import rasterio
+    from osgeo import gdal
     from rasterio.enums import Resampling
     from rasterio.warp import reproject
     from rasterio.windows import bounds as win_bounds
@@ -290,8 +291,6 @@ def make_labels(cfg: Settings) -> dict:
 
     from rooftree import db
     from rooftree.grid import read_layer
-
-    from osgeo import gdal
 
     gdal.UseExceptions()
     t0 = time.time()
@@ -442,6 +441,7 @@ def make_lc_check(cfg: Settings) -> dict:
     """NYC 2017 land cover canopy vs CHM canopy on the CHM grid, overall and per tract."""
     import pandas as pd
     import rasterio
+    from osgeo import gdal
     from rasterio.enums import Resampling
     from rasterio.features import rasterize
     from rasterio.warp import reproject, transform_bounds
@@ -452,8 +452,6 @@ def make_lc_check(cfg: Settings) -> dict:
 
     from rooftree import db
     from rooftree.trees import tract_land
-
-    from osgeo import gdal
 
     gdal.UseExceptions()
     t0 = time.time()

@@ -738,7 +738,6 @@ def crown_change(cfg: Settings, ref: bool = False) -> dict:
         finally:
             if ch is not None:
                 ch.close()
-        cell = abs(a0.transform.a) ** 2
 
     has = cells[1:] > 0
     s0 = np.where(has, hit0[1:] / np.maximum(cells[1:], 1), np.nan)
