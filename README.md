@@ -556,6 +556,12 @@ them through its PMTiles driver. Canopy tiles: CHM warped to web mercator at zoo
 overviews, then converted with the `pmtiles` package. The 2021 TNC layers are not exported
 (CC BY-NC-SA).
 
+First full run (2026-12-10, about 4 min, before the buildings layer): roofs 33.7 MB
+(202,427 faces, 1,323 newer footprints), trees 37.2 MB (262,310 crowns, 1,054 main links),
+canopy 14.5 MB, tracts 0.3 MB, showcase 40.0 MB (5.55 million points from 2 files, 37
+conflict faces inside); about 0.13 GB in all. The full Bronx LiDAR (about 17 GB) stays on
+NOAA's servers; the site links the showcase to the hosted COPC viewer (viewer.copc.io).
+
 ## Data vintages
 
 | Dataset | Source | Date |
