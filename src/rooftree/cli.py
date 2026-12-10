@@ -24,6 +24,7 @@ INGEST_STEPS = [
     "landcover",
     "canopy2021",
 ]
+EXPORT_STEPS = ["roofs", "trees", "canopy", "tracts", "summary", "showcase"]
 
 
 def _conn_error(e: Exception) -> int:
@@ -269,6 +270,24 @@ def cmd_conflict(args, settings) -> int:
         f"low need {g['rate_low']} ({g['tracts_low']} tracts); ratio {g['ratio']}, "
         f"95% CI {g['ci95'][0]}-{g['ci95'][1]}, permutation p {g['p']} (n {g['n']:,})"
     )
+    return 0
+
+
+def cmd_export(args, settings) -> int:
+    from rooftree import export
+
+    try:
+        s = export.make_export(settings, args.only)
+    except psycopg.OperationalError as e:
+        return _conn_error(e)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f"web files in {s['dir']}")
+    for k in EXPORT_STEPS:
+        if k in s:
+            v = ", ".join(f"{a} {b:,}" if isinstance(b, int) else f"{a} {b}" for a, b in s[k].items())
+            print(f"  {k}: {v}")
     return 0
 
 
@@ -647,6 +666,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "conflict", help="trees shading good solar roofs; tract classes for planting and solar"
     ).set_defaults(func=cmd_conflict)
+
+    p_ex = sub.add_parser("export", help="web files: PMTiles, GeoJSON, summary, LiDAR showcase")
+    p_ex.add_argument(
+        "--only", nargs="+", choices=EXPORT_STEPS, help="run these steps only (default: all)"
+    )
+    p_ex.set_defaults(func=cmd_export)
 
     p_ml = sub.add_parser("ml", help="canopy model: NAIP, labels, checks, U-Net")
     ml_sub = p_ml.add_subparsers(dest="ml_command", required=True)

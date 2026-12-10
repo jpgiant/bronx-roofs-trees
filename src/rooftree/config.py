@@ -371,6 +371,39 @@ class Conflict(BaseModel):
         return self
 
 
+class Web(BaseModel):
+    simplify_m: float = 0.25
+    tract_simplify_m: float = 2.0
+    vector_minzoom: int = 15
+    vector_maxzoom: int = 16
+    building_minzoom: int = 13
+    building_simplify_m: float = 1.0
+    canopy_minzoom: int = 11
+    canopy_maxzoom: int = 16
+    canopy_breaks_m: list[float] = [2, 10, 20, 30]
+    canopy_colors: list[str] = ["#b7e4a7", "#74c476", "#31a354", "#006d2c"]
+    keep_work: bool = False
+    showcase_lon: float = -73.9020
+    showcase_lat: float = 40.8930
+    showcase_size_m: float = 500
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not 0 <= self.vector_minzoom <= self.vector_maxzoom <= 22:
+            raise ValueError("need 0 <= vector_minzoom <= vector_maxzoom <= 22")
+        if not 0 <= self.building_minzoom < self.vector_minzoom:
+            raise ValueError("need 0 <= building_minzoom < vector_minzoom")
+        if not 0 <= self.canopy_minzoom <= self.canopy_maxzoom <= 22:
+            raise ValueError("need 0 <= canopy_minzoom <= canopy_maxzoom <= 22")
+        if len(self.canopy_breaks_m) != len(self.canopy_colors):
+            raise ValueError("canopy_breaks_m and canopy_colors need the same length")
+        if self.canopy_breaks_m != sorted(self.canopy_breaks_m):
+            raise ValueError("canopy_breaks_m must increase")
+        if self.showcase_size_m <= 0:
+            raise ValueError("showcase_size_m must be > 0")
+        return self
+
+
 class Paths(BaseModel):
     data_dir: str = "data"
 
@@ -440,6 +473,7 @@ class Settings(BaseModel):
     sensor_aug: SensorAug = SensorAug()
     change: Change = Change()
     conflict: Conflict = Conflict()
+    web: Web = Web()
     paths: Paths = Paths()
     sources: Sources
     lidar: Lidar

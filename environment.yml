@@ -32,6 +32,9 @@ dependencies:
   - pytest
   - ruff
   - pip
+  - pip:
+      # MBTiles -> PMTiles for the canopy raster tiles
+      - pmtiles
 # canopy model (GPU, about 3 GB): pip install -r requirements-ml.txt
 variables:
   # keeps packages in %APPDATA%\Python out of this env

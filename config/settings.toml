@@ -183,6 +183,22 @@ main_min_share    = 0.25  # main shader: largest share per face, or any share at
 test_n            = 10000 # permutation and bootstrap draws for the high/low need gap
 seed              = 42
 
+[web]
+simplify_m        = 0.25  # roof faces and crowns, before tiling
+tract_simplify_m  = 2.0
+vector_minzoom    = 15    # roofs and crowns appear from this zoom (tracts below)
+vector_maxzoom    = 16    # deeper zooms reuse zoom 16 tiles
+building_minzoom  = 13    # whole buildings from here up to vector_minzoom - 1
+building_simplify_m = 1.0
+canopy_minzoom    = 11
+canopy_maxzoom    = 16    # canopy cell about 1.8 m at the Bronx
+canopy_breaks_m   = [2, 10, 20, 30]  # canopy height classes (m)
+canopy_colors     = ["#b7e4a7", "#74c476", "#31a354", "#006d2c"]
+keep_work         = false # keep the intermediate canopy rasters in data/web/work
+showcase_lon      = -73.9020  # 3D LiDAR clip centre (Fieldston, Riverdale)
+showcase_lat      = 40.8930
+showcase_size_m   = 500   # side of the square clip
+
 [paths]
 data_dir = "data"         # relative to the repo root, or an absolute path
 

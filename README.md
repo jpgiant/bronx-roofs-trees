@@ -59,6 +59,7 @@ rooftree ml crowns-tune      # crown rules: picked on val blocks, scored on test
 rooftree ml crown-check      # 50 removed + 50 possible crowns to mark in QGIS; then: --score
 rooftree ml points           # check points to mark in QGIS; then: rooftree ml points --score
 rooftree conflict            # trees shading good solar roofs, tract classes -> results.tract_conflict
+rooftree export              # web files -> data/web (PMTiles, GeoJSON, summary, LiDAR showcase)
 ```
 
 `grid mosaic --keep-work` keeps the gap-filled DTM/DSM in `data/grid/work`; a later
@@ -533,6 +534,27 @@ so conflicts there are missed. The link rule is geometric, not a per-hour ray tr
 linked crown may cast little of the loss. Crowns are 2017; removed and new trees since then
 change the picture. The gap test treats tracts as independent; neighbouring tracts are alike,
 so its p-value is optimistic.
+
+### Web export
+
+`rooftree export` writes the site's data to `data/web` (`--only` runs single steps):
+
+| File | Content |
+|---|---|
+| `roofs.pmtiles` | layer `buildings` (zoom 13-14): kWh/yr, kWh per m2 of footprint, % lost to trees, worst conflict level; layer `faces` (zoom 15-16): face class (0 usable, 1 north-facing, 2 small, 3 steep), kWh/m2/yr, kWh/yr, % lost to trees, conflict level, building kWh/yr; layer `new`: footprints built after 2017 |
+| `trees.pmtiles` | layer `crowns`: height, role (0 other, 1 street tree, 2 removed, 3 shades a good roof), main shader, removed; layer `links`: main shade links |
+| `canopy.pmtiles` | canopy height classes (2-10, 10-20, 20-30, 30+ m) as PNG tiles, zoom 11-16 |
+| `tracts.geojson` | class, people, canopy %, HVI, income, need rank, solar MWh/km2, conflicts, removed crowns |
+| `bronx.geojson` | borough outline |
+| `summary.json` | headline figures and map bounds |
+| `showcase.copc.laz` | LiDAR points for a 500 m square in Fieldston, Riverdale (source CRS, noise removed) |
+
+Faces and crowns cover zoom 15-16 (simplified 0.25 m), buildings zoom 13-14 (simplified
+1 m); tiles are overzoomed beyond zoom 16. GDAL writes
+them through its PMTiles driver. Canopy tiles: CHM warped to web mercator at zoom 16
+(maximum height per cell), coloured with `gdaldem color-relief`, written as MBTiles with
+overviews, then converted with the `pmtiles` package. The 2021 TNC layers are not exported
+(CC BY-NC-SA).
 
 ## Data vintages
 
