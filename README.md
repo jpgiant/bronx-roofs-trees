@@ -58,6 +58,7 @@ rooftree ml crowns --ref     # per LiDAR crown: kept / thinned / possible / remo
 rooftree ml crowns-tune      # crown rules: picked on val blocks, scored on test blocks
 rooftree ml crown-check      # 50 removed + 50 possible crowns to mark in QGIS; then: --score
 rooftree ml points           # check points to mark in QGIS; then: rooftree ml points --score
+rooftree conflict            # trees shading good solar roofs, tract classes -> results.tract_conflict
 ```
 
 `grid mosaic --keep-work` keeps the gap-filled DTM/DSM in `data/grid/work`; a later
@@ -455,6 +456,84 @@ Known limits:
   and trees hidden in 2022 by relief displacement of tall buildings.
 - New trees are not covered: a tree planted after 2017 has no LiDAR crown.
 
+### Trees and solar conflict
+
+`rooftree conflict` finds the trees that shade good solar roofs and puts each tract in one
+of four classes. Rules come from published practice (see References):
+
+- Conflict face: a usable face (see Solar) that loses >= 10% of its yearly sun to trees.
+  Typical rooftop shading costs 7-8% of yearly sun [2], so 10% is above the usual level.
+- Severe face: loses >= 20% to trees. NREL counts a roof as suitable only if it gets at
+  least 80% of the output of an unshaded roof [1], so trees alone make it fail that test.
+- Shading crown: treetop (DTM + crown height) above the mean roof elevation, within
+  4.3 x that height difference of the face (longest shadow on 21 December), and at a
+  bearing of 108-252 degrees from the face; outside that arc a tree cannot shade it [3].
+  The search stops at 150 m, the horizon distance of the solar step.
+- Each face's tree loss is split across its crowns by a rough sky share,
+  (rise / distance) x (diameter / distance).
+- Main shader: the crown with the largest share of a face's loss, plus any crown with a
+  share of 25% or more (`shade_links.main`, `crown_role.main_shader`).
+- Tree loss vs need: removed crowns (Canopy change) per km2 of 2017 canopy in high and
+  low need tracts. Two-sided permutation test (need labels shuffled across tracts,
+  10,000 draws) and a 95% bootstrap interval of the high / low ratio.
+- Crown role (`results.crown_role`): `shades_solar`, else `removed` (by 2022, see Canopy
+  change), else `street_tree` (holds a NYC Parks point), else `other`; the flags are also
+  kept as separate columns.
+- Tract class (`results.tract_conflict`): ranked tracts split at the median of the planting
+  priority (tree need) and of usable solar output per km2 of land (MWh/km2/yr).
+
+| | Solar output below median | Solar output at or above median |
+|---|---|---|
+| Tree need at or above median | Plant first | Coordinate |
+| Tree need below median | Maintain | Solar first |
+
+Bivariate maps usually split each axis in thirds (3 x 3 = 9 classes) [4, 5]. Medians are
+used here because the four classes are action labels; thirds would leave about 38 tracts
+per cell.
+
+Tables and QGIS views: `results.conflict_faces` (+ `_map`), `results.shade_links`
+(+ `_map`, lines from face to treetop), `results.crown_role` (+ `_map`),
+`results.tract_conflict`.
+
+Full run (0.5 min): 861 conflict faces (0.6% of usable faces), 125 severe; 354.5 MWh/yr
+lost to trees on them, 0.02% of the 1,770 GWh/yr rooftop potential. 12,440 links (about 14
+crowns per face; the reach rule is generous), 2 faces with no linked crown.
+
+- Main shaders: 976 crowns for 861 faces; median 64% of a face's tree loss comes from its
+  main shaders. 127 (13%) are street trees, so most conflicts involve private trees.
+- Shading crowns removed by 2022: 184 of 7,732 (2.4%), main shaders 37 of 976 (3.8%),
+  against 3.3% of all crowns: no sign that trees shading good roofs are cut more often.
+
+| Class | Tracts | People | Conflict faces | Severe | Main shaders | MWh/yr lost | Removed crowns per km2 canopy |
+|---|---|---|---|---|---|---|---|
+| Coordinate | 135 | 601,844 | 66 | 8 | 80 | 16.9 | 530.0 |
+| Plant first | 35 | 135,813 | 26 | 3 | 31 | 13.7 | 581.0 |
+| Solar first | 35 | 155,567 | 36 | 2 | 43 | 10.5 | 485.5 |
+| Maintain | 134 | 504,497 | 669 | 100 | 752 | 279.8 | 450.5 |
+| Not ranked | 22 | 7,058 | 57 | 11 | 65 | 29.5 | 149.2 |
+
+- Need and solar output go together: 269 tracts are Coordinate or Maintain, 70 are Plant
+  first or Solar first (about 170 expected if the axes were unrelated). Dense, high-need
+  tracts have the most flat roof per km2.
+- 78% of conflict faces and 79% of the loss are in Maintain tracts: low-density house
+  areas under large trees. In Coordinate tracts (half the population) tree planting and
+  rooftop solar rarely collide today.
+- Tree loss vs need: high-need tracts lost 545 removed crowns per km2 of canopy, low-need
+  tracts 454 (ratio 1.20, bootstrap 95% CI 1.01-1.42, permutation p = 0.07, 170 vs 169
+  tracts). A tendency, not clearly beyond chance.
+
+QGIS check (2026-12-10): the three worst faces (54%, 48%, 42% loss) and one 13% face were
+inspected on a satellite basemap. In all four the main link pointed south or south-east
+(127-182 degrees) to a real tree 13-22 m above the roof and 6-8 m away, carrying 54-68% of
+the loss; no unlinked tree was missed. The severe faces were roof fragments under closed
+canopy on large wooded lots; the 13% face was a row house with a backyard tree.
+
+Known limits: shade from crowns within 1.5 m of a footprint is not in the CHM (see Solar),
+so conflicts there are missed. The link rule is geometric, not a per-hour ray trace, so a
+linked crown may cast little of the loss. Crowns are 2017; removed and new trees since then
+change the picture. The gap test treats tracts as independent; neighbouring tracts are alike,
+so its p-value is optimistic.
+
 ## Data vintages
 
 | Dataset | Source | Date |
@@ -474,6 +553,26 @@ Known limits:
 | Visual check ortho | NYS orthos (XYZ) | spring 2018 |
 
 Footprints and tree points are newer than the LiDAR. Buildings with construction_year after 2017 are skipped in roof fitting, and tree points only rescue small canopy patches that already exist in the 2017 CHM.
+
+## References
+
+Standards and studies behind the rules:
+
+1. Gagnon, P., Margolis, R., Melius, J., Phillips, C., Elmore, R. (2016). *Rooftop Solar Photovoltaic Technical Potential in the United States: A Detailed Assessment.* NREL/TP-6A20-65298. https://www.nrel.gov/docs/fy16osti/65298.pdf
+2. Levinson, R., Akbari, H., Pomerantz, M., Gupta, S. (2009). Solar access of residential rooftops in four California cities. *Solar Energy* 83(12), 2120-2135. https://eta-publications.lbl.gov/publications/solar-access-residential-rooftops
+3. NYC Mayor's Office of Environmental Coordination. *CEQR Technical Manual, Chapter 8: Shadows.* https://www.nyc.gov/assets/oec/technical-manual/08_Shadows_2025.pdf
+4. CDC Diabetes Surveillance System. *Bivariate choropleth maps: FAQ.* https://usdss.cdc.gov/diabetes/data/tutorials/analysis/faq_bvc.html
+5. Axis Maps. *Cartography Guide: Bivariate choropleth.* https://www.axismaps.com/guide/bivariate-choropleth
+
+Methods and software:
+
+6. Liu, B.Y.H., Jordan, R.C. (1963). The long-term average performance of flat-plate solar-energy collectors. *Solar Energy* 7(2), 53-74 (isotropic sky model).
+7. Holmgren, W.F., Hansen, C.W., Mikofski, M.A. (2018). pvlib python: a python package for modeling solar energy systems. *Journal of Open Source Software* 3(29), 884.
+8. Fischler, M.A., Bolles, R.C. (1981). Random sample consensus. *Communications of the ACM* 24(6), 381-395 (RANSAC roof planes).
+9. Ronneberger, O., Fischer, P., Brox, T. (2015). U-Net: convolutional networks for biomedical image segmentation. *MICCAI 2015* (canopy model).
+10. He, K., Zhang, X., Ren, S., Sun, J. (2016). Deep residual learning for image recognition. *CVPR 2016* (ResNet-34 encoder).
+
+Data sources are listed under Data vintages.
 
 ## Layout
 

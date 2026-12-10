@@ -225,6 +225,53 @@ def cmd_trees(args, settings) -> int:
     return 0
 
 
+def cmd_conflict(args, settings) -> int:
+    from rooftree import conflict
+
+    try:
+        s = conflict.make_conflict(settings)
+    except psycopg.OperationalError as e:
+        return _conn_error(e)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    c, lk = settings.conflict, s["links"]
+    print(
+        f"conflict faces: {s['faces']:,} losing >= {c.conflict_loss_pct:g}% to trees, "
+        f"{s['severe']:,} >= {c.severe_loss_pct:g}%; {s['mwh_lost']:,} MWh/yr lost "
+        f"({s['minutes']} min)"
+    )
+    print(
+        f"links: {lk['links']:,} of {lk['pairs']:,} treetop pairs within "
+        f"{settings.solar.max_dist_m:g} m; faces with no linked crown: {s['faces_no_link']:,}"
+    )
+    print(
+        f"shading crowns: {s['shading_crowns']:,} ({s['shading_street']:,} street trees, "
+        f"{s['shading_removed']:,} removed by 2022); all removed crowns: {s['removed_crowns']:,}"
+    )
+    for k, v in s["by_class"].items():
+        print(
+            f"  {k}: {v['tracts']} tracts, {v['population']:,} people, "
+            f"{v['conflict_faces']:,} conflict faces ({v['severe_faces']:,} severe), "
+            f"{v['conflict_trees']:,} shading crowns ({v['main_shaders']:,} main), "
+            f"{v['removed_trees']:,} removed ({v['removed_per_canopy_km2']} per km2 canopy), "
+            f"{v['mwh_lost']:,} MWh/yr lost"
+        )
+    print(
+        f"main shaders: {s['main_shaders']:,} crowns ({lk.get('main_links', 0):,} links; "
+        f"{s['main_street']:,} street trees, {s['main_removed']:,} removed by 2022); "
+        f"median share of a face's tree loss from its main shaders: "
+        f"{lk.get('main_share_median')}"
+    )
+    g = s["need_gap"]
+    print(
+        f"removed crowns per km2 canopy: high need {g['rate_high']} ({g['tracts_high']} tracts), "
+        f"low need {g['rate_low']} ({g['tracts_low']} tracts); ratio {g['ratio']}, "
+        f"95% CI {g['ci95'][0]}-{g['ci95'][1]}, permutation p {g['p']} (n {g['n']:,})"
+    )
+    return 0
+
+
 def _ml_errors(fn):
     """Run fn() and turn connection and pipeline errors into exit codes."""
     try:
@@ -596,6 +643,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--stats-only", action="store_true", help="skip crowns; rebuild the tract tables only"
     )
     p_tr.set_defaults(func=cmd_trees)
+
+    sub.add_parser(
+        "conflict", help="trees shading good solar roofs; tract classes for planting and solar"
+    ).set_defaults(func=cmd_conflict)
 
     p_ml = sub.add_parser("ml", help="canopy model: NAIP, labels, checks, U-Net")
     ml_sub = p_ml.add_subparsers(dest="ml_command", required=True)

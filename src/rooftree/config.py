@@ -7,7 +7,7 @@ import tomllib
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = ROOT / "config"
@@ -337,6 +337,40 @@ class Change(BaseModel):
         return v
 
 
+class Conflict(BaseModel):
+    conflict_loss_pct: float = 10.0
+    severe_loss_pct: float = 20.0
+    shadow_factor: float = 4.3
+    arc_from_deg: float = 108.0
+    arc_to_deg: float = 252.0
+    removed_status: list[str] = ["removed"]
+    main_min_share: float = 0.25
+    test_n: int = 10000
+    seed: int = 42
+
+    @field_validator("main_min_share")
+    @classmethod
+    def _share(cls, v):
+        if not 0 < v <= 1:
+            raise ValueError(f"must be in (0, 1]: {v}")
+        return v
+
+    @field_validator("conflict_loss_pct", "severe_loss_pct", "shadow_factor", "test_n")
+    @classmethod
+    def _positive(cls, v):
+        if v <= 0:
+            raise ValueError(f"must be > 0: {v}")
+        return v
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.severe_loss_pct < self.conflict_loss_pct:
+            raise ValueError("severe_loss_pct must be >= conflict_loss_pct")
+        if not 0 <= self.arc_from_deg < self.arc_to_deg <= 360:
+            raise ValueError("need 0 <= arc_from_deg < arc_to_deg <= 360")
+        return self
+
+
 class Paths(BaseModel):
     data_dir: str = "data"
 
@@ -405,6 +439,7 @@ class Settings(BaseModel):
     unet: Unet = Unet()
     sensor_aug: SensorAug = SensorAug()
     change: Change = Change()
+    conflict: Conflict = Conflict()
     paths: Paths = Paths()
     sources: Sources
     lidar: Lidar
