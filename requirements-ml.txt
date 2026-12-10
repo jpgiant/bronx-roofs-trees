@@ -1,0 +1,6 @@
+# Canopy model (rooftree ml train / predict); CUDA build of torch.
+# Not needed for the tests or the CI.
+--extra-index-url https://download.pytorch.org/whl/cu130
+torch
+torchvision
+segmentation-models-pytorch

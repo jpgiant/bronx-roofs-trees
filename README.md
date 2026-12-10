@@ -17,12 +17,11 @@ pytest -q
 
 Settings live in `config/settings.toml`; credentials in `.env`.
 
-The canopy model needs PyTorch with CUDA and segmentation-models-pytorch (in
-`environment.yml`; about 3 GB). For an existing env:
+The canopy model needs PyTorch with CUDA and segmentation-models-pytorch (about 3 GB),
+kept out of `environment.yml` so the CI stays small:
 
 ```
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
-pip install segmentation-models-pytorch
+pip install -r requirements-ml.txt
 ```
 
 pip PyTorch ships its own OpenMP (libiomp5md.dll) next to conda-forge's libomp.dll; on
