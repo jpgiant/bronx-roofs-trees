@@ -71,3 +71,43 @@ def test_settings_and_cli():
     assert a.epochs == 2 and a.batch == 4 and a.func is cli.cmd_ml_train
     assert p.parse_args(["ml", "predict", "--year", "2022"]).func is cli.cmd_ml_predict
     assert p.parse_args(["ml", "evaluate"]).func is cli.cmd_ml_evaluate
+
+
+def test_share_threshold_matches_reference_share():
+    h = np.zeros((2, 101), "int64")
+    h[0, 20] = 60  # not canopy, low prob
+    h[0, 50] = 10  # not canopy, mid prob
+    h[1, 50] = 5
+    h[1, 80] = 25  # reference share 30%; called share 40% at t<=50, 25% at t<=80
+    t = unet.share_threshold(h)
+    assert 51 <= t <= 80
+    assert h[:, t:].sum() / h.sum() == pytest.approx(0.25)
+
+
+def test_pick_threshold_methods():
+    h = np.zeros((2, 101), "int64")
+    h[0, 10], h[1, 90] = 50, 50
+    assert unet.pick_threshold(h, h, "share_landcover") in range(11, 91)
+    with pytest.raises(ValueError):
+        unet.pick_threshold(h, h, "other")
+
+
+def test_sensor_aug_keeps_shape_and_alignment():
+    from rooftree.config import SensorAug
+
+    a = SensorAug(blur_p=1.0, resample_p=1.0, noise_p=0.0)
+    rng = np.random.default_rng(1)
+    x = np.zeros((4, 64, 64), "float32")
+    y = np.zeros((64, 64), "uint8")
+    x[:, 20:40, 20:40] = 3.0
+    y[20:40, 20:40] = 1
+    for _ in range(5):
+        xa, ya = unet.augment(x, y, rng, 0.1, a)
+        assert xa.shape == x.shape and xa.dtype == np.float32
+        # bright square stays where the label is
+        assert xa[0][ya == 1].mean() > xa[0][ya == 0].mean() + 1.0
+
+
+def test_model_stem_uses_tag():
+    cfg = load_settings()
+    assert unet.model_stem(cfg).startswith(f"unet_{cfg.ml.train_year}")

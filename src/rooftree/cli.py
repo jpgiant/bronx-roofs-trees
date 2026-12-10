@@ -348,9 +348,11 @@ def cmd_ml_evaluate(args, settings) -> int:
         return rc
     print(
         f"evaluate: {s['val_blocks']} val / {s['test_blocks']} test blocks; thresholds "
-        f"U-Net {s['threshold']:g}, NDVI {s['ndvi_threshold']:g} (picked on val) "
-        f"({s['minutes']} min)"
+        f"U-Net {s['threshold']:g}, NDVI {s['ndvi_threshold']:g} "
+        f"(picked on val, {s['threshold_method']}) ({s['minutes']} min)"
     )
+    if s["stale_years"]:
+        print(f"  calibration cleared for {', '.join(s['stale_years'])}: rerun `rooftree ml calibrate`")
     print(f"  {'model':<13}{'reference':<11}{'IoU':>6}{'prec':>7}{'recall':>8}{'F1':>7}")
     for r in s["scores"]:
         v = [str(r[k]) for k in ("iou", "precision", "recall", "f1")]
@@ -428,6 +430,112 @@ def cmd_ml_ref(args, settings) -> int:
             f"  {k}: model {s['model_' + k + '_km2']} km2 vs reference 2017-2021 "
             f"{s['ref_' + k + '_km2']} km2; precision {v['precision']}%, recall {v['recall']}%"
         )
+    return 0
+
+
+def cmd_ml_calibrate(args, settings) -> int:
+    from rooftree import change
+
+    s, rc = _ml_errors(lambda: change.calibrate(settings, args.year, args.reset))
+    if rc:
+        return rc
+    if s.get("reset"):
+        print(f"calibrate {s['year']}: reset to threshold {s['threshold']:g}, "
+              f"canopy {s['canopy_pct']}% -> {s['canopy_file']}")
+        return 0
+    print(
+        f"calibrate {s['year']}: {s['points']} street trees, {s['radius_m']:g} m discs "
+        f"({s['disc_km2']} km2) ({s['minutes']} min)"
+    )
+    print(
+        f"  disc canopy: training year {s['disc_canopy_train_pct']}% at {s['threshold_train']:g}; "
+        f"{s['year']} {s['disc_canopy_before_pct']}% at {s['threshold_before']:g} -> "
+        f"{s['disc_canopy_after_pct']}% at {s['threshold']:g}"
+    )
+    print(
+        f"  held-out half: training year {s['holdout_train_pct']}%, "
+        f"{s['year']} {s['holdout_after_pct']}%"
+    )
+    print(f"  canopy {s['canopy_pct']}% -> {s['canopy_file']}")
+    return 0
+
+
+def cmd_ml_crowns(args, settings) -> int:
+    from rooftree import change
+
+    s, rc = _ml_errors(lambda: change.crown_change(settings, args.ref))
+    if rc:
+        return rc
+    y0, y1 = s["years"]
+    st, km = s["status"], s["km2"]
+    print(
+        f"crowns {y0}-{y1}: {s['crowns']} LiDAR crowns ({s['minutes']} min); kept {st['kept']}, "
+        f"thinned {st['thinned']} ({km['thinned']} km2), possibly removed {st['possible']} "
+        f"({km['possible']} km2), removed {st['removed']} ({km['removed']} km2), "
+        f"not seen in {y0} {st['not_seen']}"
+    )
+    if "ref" in s:
+        r = s["ref"]
+        print(f"  vs reference 2017-2021: {r['ref_lost_crowns']} crowns mostly lost")
+        for k, label in (("removed", "removed"), ("possible", "possibly removed"),
+                         ("removed_or_possible", "removed + possible"),
+                         ("any_flag", "+ thinned")):
+            v = r[k]
+            print(f"    {label:<20}{v['crowns']:>7} crowns, precision {v['precision']}%, "
+                  f"recall {v['recall']}%")
+        print(f"    kept crowns lost in reference {r['kept_ref_lost_pct']}%")
+    print("  -> results.crown_change, view results.crown_change_map")
+    return 0
+
+
+def _crown_line(label, r):
+    print(f"  {label:<14}removed {r['removed']:>6}, ref lost {r['ref_lost']:>6}; "
+          f"precision {r['precision']}%, recall {r['recall']}%, F1 {r['f1']}%")
+
+
+def cmd_ml_crowns_tune(args, settings) -> int:
+    from rooftree import change
+
+    s, rc = _ml_errors(lambda: change.tune_crowns(settings))
+    if rc:
+        return rc
+    print(f"crowns-tune: {s['combinations']} rule sets; val {s['val_crowns']} crowns, "
+          f"test {s['test_crowns']} crowns ({s['minutes']} min)")
+    print(f"  current: {s['current']}")
+    print(f"  best on val: {s['best']}")
+    for r in s["top5_val_f1"]:
+        print(f"    val F1 {r['f1']}%: area >= {r['min_area_m2']:g}, height >= "
+              f"{r['min_height_m']:g}, seen >= {r['seen_min']:g}, removed <= {r['removed_max']:g}")
+    _crown_line("val current", s["val_current"])
+    _crown_line("val best", s["val_best"])
+    _crown_line("test current", s["test_current"])
+    _crown_line("test best", s["test_best"])
+    print(f"  test: {s['test_ref_lost_outside_filter_pct']}% of reference-lost crowns are "
+          "below the best size/height filter")
+    print("  to use the best rules: set them in [change] (crown_min_area_m2, crown_min_height_m, "
+          "crown_seen_min, crown_removed_max), then `rooftree ml crowns --ref`")
+    return 0
+
+
+def cmd_ml_crown_check(args, settings) -> int:
+    from rooftree import change
+
+    if args.score:
+        s, rc = _ml_errors(lambda: change.score_crown_check(settings))
+        if rc:
+            return rc
+        print(f"crown check: {s['crowns']} crowns")
+        for k, label in (("removed", "removed"), ("possible", "possibly removed"), ("all", "all")):
+            v = s[k]
+            print(f"  {label:<17}{v['marked']:>4} marked, {v['gone']:>4} gone; precision "
+                  f"{v['precision']}% (+/- {v['margin_95']} at 95%)")
+        return 0
+    s, rc = _ml_errors(lambda: change.make_crown_check(settings))
+    if rc:
+        return rc
+    print(f"crown check: {s['crowns']} crowns ({s['per_level']} per level, of "
+          f"{s['totals']}) -> {s['file']}")
+    print("  mark truth: 1 tree gone in the apply year, 0 still there; then --score")
     return 0
 
 
@@ -514,6 +622,22 @@ def build_parser() -> argparse.ArgumentParser:
     ml_sub.add_parser(
         "change", help="canopy change per cell and tract between the two U-Net maps"
     ).set_defaults(func=cmd_ml_change)
+    p_mc = ml_sub.add_parser(
+        "calibrate", help="apply-year threshold matched on street trees present in both years"
+    )
+    p_mc.add_argument("--year", type=int, help="NAIP year; default the apply year")
+    p_mc.add_argument("--reset", action="store_true", help="back to the val threshold")
+    p_mc.set_defaults(func=cmd_ml_calibrate)
+    p_mcr = ml_sub.add_parser("crowns", help="per LiDAR crown: kept, thinned or removed")
+    p_mcr.add_argument("--ref", action="store_true",
+                       help="also check against the 2017-2021 reference loss (slower)")
+    p_mcr.set_defaults(func=cmd_ml_crowns)
+    ml_sub.add_parser(
+        "crowns-tune", help="crown rules picked on val blocks, scored on test blocks"
+    ).set_defaults(func=cmd_ml_crowns_tune)
+    p_mcc = ml_sub.add_parser("crown-check", help="removed crowns for marking in QGIS")
+    p_mcc.add_argument("--score", action="store_true", help="score the marked crowns")
+    p_mcc.set_defaults(func=cmd_ml_crown_check)
     p_mpt = ml_sub.add_parser("points", help="check points for marking in QGIS")
     p_mpt.add_argument("--score", action="store_true", help="score the marked points")
     p_mpt.set_defaults(func=cmd_ml_points)

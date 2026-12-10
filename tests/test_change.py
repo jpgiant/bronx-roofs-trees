@@ -74,3 +74,60 @@ def test_settings_and_cli():
     assert a.score and a.func is cli.cmd_ml_points
     assert p.parse_args(["ml", "ref"]).func is cli.cmd_ml_ref
     assert "canopy2021" in cli.INGEST_STEPS
+
+
+def test_match_threshold_finds_equal_share():
+    h0 = np.zeros(101, "int64")
+    h0[[20, 60]] = [50, 50]  # half above 0.42
+    h1 = np.zeros(101, "int64")
+    h1[[20, 35, 60]] = [50, 20, 30]  # 30% above 0.42, 50% above 0.35
+    assert change.match_threshold(h0, 42, h1) in range(21, 36)
+    assert change.share_at(h1, change.match_threshold(h0, 42, h1)) == 50.0
+
+
+def test_match_threshold_growth_factor():
+    h0 = np.zeros(101, "int64")
+    h0[[10, 50]] = [60, 40]
+    h1 = h0.copy()
+    assert change.match_threshold(h0, 42, h1) in range(11, 51)
+    assert change.share_at(h1, change.match_threshold(h0, 42, h1, 2.0)) == 100.0
+
+
+def test_year_threshold_prefers_calibrated():
+    from rooftree.unet import year_threshold
+
+    meta = {"threshold": 42, "year_thresholds": {"2022": 35}}
+    assert year_threshold(meta, 2022) == 35
+    assert year_threshold(meta, 2017) == 42
+    assert year_threshold({}, 2022) is None
+
+
+def test_crown_status_classes():
+    s0 = [0.9, 0.9, 0.9, 0.2, 0.8]
+    s1 = [0.85, 0.3, 0.05, 0.0, 0.5]
+    out = change.crown_status(s0, s1, 0.5, 0.15, 0.5)
+    assert list(out) == ["kept", "thinned", "removed", "not_seen", "kept"]
+
+
+def test_crown_counts_rules():
+    import pandas as pd
+
+    df = pd.DataFrame({
+        "area_m2": [50, 50, 12, 50],
+        "height_m": [10, 10, 10, 2],
+        "share0": [0.9, 0.9, 0.9, 0.9],
+        "share1": [0.0, 0.1, 0.0, 0.0],
+        "ref_loss_share": [0.8, 0.0, 0.0, 0.9],
+    })
+    assert change.crown_counts(df, 10, 0, 0.5, 0.15) == (2, 2, 0)
+    assert change.crown_counts(df, 20, 4, 0.5, 0.05) == (1, 0, 0)
+
+
+def test_crown_status_two_levels():
+    s0 = [0.9, 0.9, 0.9, 0.9]
+    s1 = [0.0, 0.0, 0.1, 0.0]
+    area = [50, 12, 50, 50]
+    height = [10, 10, 10, 5]
+    out = change.crown_status(s0, s1, 0.5, 0.15, 0.5, strict=(30, 8, 0.7, 0.02),
+                              area=area, height=height)
+    assert list(out) == ["removed", "possible", "possible", "possible"]

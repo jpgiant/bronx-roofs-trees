@@ -5,6 +5,11 @@ canopy per tract for both years, a change class raster (1 m) and canopy share ch
 (10 m); a noise floor from stable areas (forest interior lost, open interior gained).
 `points`: random check points per change class for marking in QGIS, then their scores.
 `ref`: both maps against the 2021 NYC land cover and its 2017-2021 canopy change.
+`crowns`: share of each LiDAR crown mapped as canopy in both years; removed / thinned.
+`crowns-tune`: crown rules picked on val blocks against the reference, scored on test blocks.
+`crown-check`: random removed crowns for marking in QGIS, then their precision.
+`calibrate`: apply-year threshold that keeps canopy around street trees standing in
+both years the same size as in the training year (crown edges included).
 """
 
 from __future__ import annotations
@@ -100,6 +105,56 @@ def artefact_pts(can0: float, land: float, loss_rate: float, gain_rate: float) -
     if land <= 0:
         return 0.0
     return 100 * (gain_rate * (land - can0) - loss_rate * can0) / land
+
+
+def match_threshold(h0: np.ndarray, thr0: int, h1: np.ndarray, factor: float = 1.0) -> int:
+    """Threshold (0-100) on h1 whose canopy share is closest to h0's share at thr0 x factor."""
+    n0, n1 = h0.sum(), h1.sum()
+    if n0 == 0 or n1 == 0:
+        raise ValueError("empty histogram")
+    target = factor * h0[thr0:].sum() / n0
+    share1 = np.cumsum(h1[::-1])[::-1] / n1  # share >= t for t = 0..100
+    return int(np.argmin(np.abs(share1 - target)))
+
+
+def share_at(h: np.ndarray, t: int) -> float:
+    n = h.sum()
+    return round(100 * h[t:].sum() / n, 1) if n else None
+
+
+def crown_status(s0, s1, seen_min: float, removed_max: float, thinned_ratio: float,
+                 strict=None, area=None, height=None):
+    """not_seen / removed / possible / thinned / kept per crown from its canopy share.
+
+    strict: (min_area, min_height, seen_min, removed_max); crowns flagged by the loose
+    rule that also pass it are 'removed', the rest 'possible'. Without it, all 'removed'.
+    """
+    s0, s1 = np.asarray(s0, float), np.asarray(s1, float)
+    out = np.full(s0.shape, "kept", dtype=object)
+    out[s1 < thinned_ratio * s0] = "thinned"
+    loose = s1 <= removed_max
+    if strict is None:
+        out[loose] = "removed"
+    else:
+        a_min, h_min, seen_s, rem_s = strict
+        a = np.asarray(area, float)
+        h = np.nan_to_num(np.asarray(height, float))
+        sure = (a >= a_min) & (h >= h_min) & (s0 >= seen_s) & (s1 <= rem_s)
+        out[loose] = "possible"
+        out[sure] = "removed"  # strict share limit can be looser than the loose one
+    out[~(s0 >= seen_min)] = "not_seen"
+    return out
+
+
+def crown_counts(df, min_area: float, min_height: float, seen_min: float,
+                 removed_max: float) -> tuple[int, int, int]:
+    """tp, fp, fn of 'removed' against reference loss (share >= 0.5) under one rule set."""
+    m = (df["area_m2"] >= min_area) & (df["height_m"].fillna(0) >= min_height)
+    m &= df["share0"] >= seen_min
+    d = df[m]
+    rem = d["share1"] <= removed_max
+    lost = d["ref_loss_share"].fillna(0) >= 0.5
+    return int((rem & lost).sum()), int((rem & ~lost).sum()), int((~rem & lost).sum())
 
 
 # --- change ---------------------------------------------------------------
@@ -395,16 +450,35 @@ def ref_dir(cfg: Settings) -> Path:
     return cfg.paths.data / "landcover"
 
 
+def _ref_shares(ds, tests, win_b, shape, tr, crs):
+    """Share of each code test per target cell (NaN = no data), from one read."""
+    from rasterio.enums import Resampling
+    from rasterio.warp import reproject, transform_bounds
+    from rasterio.windows import from_bounds
+
+    from rooftree.ml import _padded
+
+    lb = transform_bounds(crs, ds.crs, *win_b)
+    lw = _padded(from_bounds(*lb, transform=ds.transform).round_offsets().round_lengths(), 4)
+    nod = ds.nodata if ds.nodata is not None else 0
+    a = ds.read(1, window=lw, boundless=True, fill_value=nod)
+    out = []
+    for test in tests:
+        src = np.where(a == nod, np.nan, test(a).astype("float32")).astype("float32")
+        dst = np.full(shape, np.nan, dtype="float32")
+        reproject(src, dst, src_transform=ds.window_transform(lw), src_crs=ds.crs,
+                  dst_transform=tr, dst_crs=crs, resampling=Resampling.average,
+                  src_nodata=np.nan, dst_nodata=np.nan)
+        out.append(dst)
+    return out
+
+
 def compare_ref(cfg: Settings) -> dict:
     """Apply-year map vs 2021 land cover canopy; change map vs 2017-2021 canopy change."""
     import rasterio
-    from rasterio.enums import Resampling
-    from rasterio.warp import reproject, transform_bounds
     from rasterio.windows import bounds as win_bounds
-    from rasterio.windows import from_bounds
 
     from rooftree import db
-    from rooftree.ml import _padded
 
     t0 = time.time()
     c = cfg.change
@@ -419,22 +493,6 @@ def compare_ref(cfg: Settings) -> dict:
     loss = [0, 0, 0]  # model lost vs reference loss
     gain = [0, 0, 0]
     area = {"ref_canopy": 0, "ref_loss": 0, "ref_gain": 0, "cells": 0}
-
-    def shares(ds, tests, win_b, shape, tr, crs):
-        """Share of each code test per target cell (NaN = no data), from one read."""
-        lb = transform_bounds(crs, ds.crs, *win_b)
-        lw = _padded(from_bounds(*lb, transform=ds.transform).round_offsets().round_lengths(), 4)
-        nod = ds.nodata if ds.nodata is not None else 0
-        a = ds.read(1, window=lw, boundless=True, fill_value=nod)
-        out = []
-        for test in tests:
-            src = np.where(a == nod, np.nan, test(a).astype("float32")).astype("float32")
-            dst = np.full(shape, np.nan, dtype="float32")
-            reproject(src, dst, src_transform=ds.window_transform(lw), src_crs=ds.crs,
-                      dst_transform=tr, dst_crs=crs, resampling=Resampling.average,
-                      src_nodata=np.nan, dst_nodata=np.nan)
-            out.append(dst)
-        return out
 
     def add(acc, ours, theirs):
         acc[0] += int((ours & theirs).sum())
@@ -451,9 +509,9 @@ def compare_ref(cfg: Settings) -> dict:
                 continue
             b = win_bounds(win, cs.transform)
             tr = cs.window_transform(win)
-            (can,) = shares(lc, [lambda a: a == c.ref_canopy_class], b, cl.shape, tr, cs.crs)
+            (can,) = _ref_shares(lc, [lambda a: a == c.ref_canopy_class], b, cl.shape, tr, cs.crs)
             # cells outside 2017 and 2021 canopy may be no data in the change reference
-            lo, ga = shares(
+            lo, ga = _ref_shares(
                 ch,
                 [lambda a: a == c.ref_loss_code, lambda a: a == c.ref_gain_code],
                 b, cl.shape, tr, cs.crs,
@@ -487,3 +545,393 @@ def compare_ref(cfg: Settings) -> dict:
     }
     log_run(db.engine(cfg.db), "ml ref", summary)
     return summary
+
+
+# --- calibration ------------------------------------------------------------
+
+
+def calibrate(cfg: Settings, year: int | None = None, reset: bool = False) -> dict:
+    """Apply-year threshold matched on discs around street trees present in both years.
+
+    Points split in two halves: threshold from half A, share gap checked on half B.
+    """
+    import geopandas as gpd
+    import rasterio
+    from rasterio.features import rasterize
+    from rasterio.windows import bounds as win_bounds
+    from sqlalchemy import text
+
+    from rooftree import db
+    from rooftree.trees import street_tree_filter
+    from rooftree.unet import _read_meta, _write_meta, canopy_from_prob, prob_path, year_threshold
+
+    t0 = time.time()
+    c = cfg.change
+    y0 = cfg.ml.train_year
+    y1 = year or cfg.ml.apply_year
+    if y1 == y0:
+        raise RuntimeError(f"{y0} is the training year; nothing to calibrate")
+    meta = _read_meta(cfg)
+    thr0 = meta.get("threshold")
+    if thr0 is None:
+        raise RuntimeError("no threshold yet; run `rooftree ml evaluate`")
+    yt = dict(meta.get("year_thresholds", {}))
+    if reset:
+        yt.pop(str(y1), None)
+        _write_meta(cfg, year_thresholds=yt)
+        out = canopy_from_prob(cfg, y1)
+        return {"year": y1, "reset": True, "threshold": thr0 / 100,
+                "canopy_pct": out["canopy_pct"], "canopy_file": out["file"]}
+
+    p0, p1 = prob_path(cfg, y0), prob_path(cfg, y1)
+    for p in (p0, p1):
+        if not p.exists():
+            raise RuntimeError(f"missing {p}; run `rooftree ml predict --year`")
+    eng = db.engine(cfg.db)
+    with eng.begin() as con:
+        cols = {
+            r[0]
+            for r in con.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'raw' AND table_name = 'trees'"
+                )
+            )
+        }
+    where, notes = street_tree_filter(cols, cfg.trees.survey_date)
+    pts = gpd.read_postgis(
+        f"SELECT p.geom FROM raw.trees p, (SELECT ST_Union(geom) AS geom FROM raw.boundary) b "
+        f"WHERE ST_Intersects(p.geom, b.geom) AND {where}",
+        eng,
+        geom_col="geom",
+    )
+    if pts.empty:
+        raise RuntimeError("no street-tree points; run `rooftree ingest --only trees`")
+    rng = np.random.default_rng(c.seed)
+    pts["half"] = np.where(rng.random(len(pts)) < 0.5, 1, 2).astype("uint8")
+
+    hist = {(y, h): np.zeros(101, dtype="int64") for y in (y0, y1) for h in (1, 2)}
+    with rasterio.open(p0) as a0, rasterio.open(p1) as a1:
+        if a0.transform != a1.transform or a0.shape != a1.shape:
+            raise RuntimeError(f"{p0.name} and {p1.name} are on different grids")
+        discs = pts.to_crs(a0.crs)
+        discs["geom"] = discs.geometry.buffer(c.calib_radius_m)
+        discs = discs.set_geometry("geom")
+        for win in _blocks(a0.shape, 2048):
+            x0, y0b, x1, y1b = win_bounds(win, a0.transform)
+            sub = discs.cx[x0:x1, y0b:y1b]
+            if sub.empty:
+                continue
+            h, w = int(win.height), int(win.width)
+            half = rasterize(
+                zip(sub.geometry, sub["half"]), (h, w),
+                transform=a0.window_transform(win), fill=0, dtype="uint8",
+            )
+            q0, q1 = a0.read(1, window=win), a1.read(1, window=win)
+            ok = (half > 0) & (q0 <= 100) & (q1 <= 100)
+            for k in (1, 2):
+                m = ok & (half == k)
+                hist[(y0, k)] += np.bincount(q0[m], minlength=101)[:101]
+                hist[(y1, k)] += np.bincount(q1[m], minlength=101)[:101]
+        cell = abs(a0.transform.a) ** 2
+
+    factor = 1 + c.calib_growth_pct / 100
+    thr1 = match_threshold(hist[(y0, 1)], thr0, hist[(y1, 1)], factor)
+    old1 = year_threshold(meta, y1)
+    both0, both1 = hist[(y0, 1)] + hist[(y0, 2)], hist[(y1, 1)] + hist[(y1, 2)]
+    yt[str(y1)] = thr1
+    _write_meta(cfg, year_thresholds=yt)
+    out = canopy_from_prob(cfg, y1)
+    summary = {
+        "year": y1,
+        "filters": notes,
+        "points": len(pts),
+        "radius_m": c.calib_radius_m,
+        "disc_km2": round(int(both0.sum()) * cell / 1e6, 2),
+        "growth_pct": c.calib_growth_pct,
+        "threshold_train": thr0 / 100,
+        "threshold_before": None if old1 is None else old1 / 100,
+        "threshold": thr1 / 100,
+        "disc_canopy_train_pct": share_at(both0, thr0),
+        "disc_canopy_before_pct": share_at(both1, old1),
+        "disc_canopy_after_pct": share_at(both1, thr1),
+        "holdout_train_pct": share_at(hist[(y0, 2)], thr0),
+        "holdout_after_pct": share_at(hist[(y1, 2)], thr1),
+        "canopy_pct": out["canopy_pct"],
+        "canopy_file": out["file"],
+        "minutes": round((time.time() - t0) / 60, 1),
+    }
+    log_run(eng, "ml calibrate", summary)
+    return summary
+
+
+# --- crowns -----------------------------------------------------------------
+
+
+def crown_change(cfg: Settings, ref: bool = False) -> dict:
+    """Per LiDAR crown: canopy share in both U-Net maps; with ref, TNC 2017-2021 loss share."""
+    import geopandas as gpd
+    import pandas as pd
+    import rasterio
+    from rasterio.features import rasterize
+    from rasterio.windows import bounds as win_bounds
+    from shapely.geometry import box
+    from sqlalchemy import text
+
+    from rooftree import db
+
+    t0 = time.time()
+    c = cfg.change
+    y0, y1 = cfg.ml.train_year, cfg.ml.apply_year
+    eng = db.engine(cfg.db)
+    p0, p1 = canopy_path(cfg, y0), canopy_path(cfg, y1)
+    ch_p = ref_dir(cfg) / "bronx_canopychange_2017_2021.tif"
+    for p in (p0, p1) + ((ch_p,) if ref else ()):
+        if not p.exists():
+            raise RuntimeError(f"missing {p}")
+    crowns = gpd.read_postgis(
+        "SELECT tree_id, height_m, area_m2, geom FROM geom.crowns "
+        f"WHERE area_m2 >= {float(c.crown_min_area_m2)} "
+        f"AND coalesce(height_m, 0) >= {float(c.crown_min_height_m)} ORDER BY tree_id",
+        eng,
+        geom_col="geom",
+    )
+    if crowns.empty:
+        raise RuntimeError("geom.crowns is empty; run `rooftree trees`")
+    n = len(crowns)
+    cells = np.zeros(n + 1)
+    hit0 = np.zeros(n + 1)
+    hit1 = np.zeros(n + 1)
+    ref_loss = np.zeros(n + 1)
+    ref_cells = np.zeros(n + 1)
+    block = 512 if ref else 2048  # reference is 6 in cells
+    with rasterio.open(p0) as a0, rasterio.open(p1) as a1:
+        if a0.transform != a1.transform or a0.shape != a1.shape:
+            raise RuntimeError(f"{p0.name} and {p1.name} are on different grids")
+        g = crowns.to_crs(a0.crs)
+        ch = rasterio.open(ch_p) if ref else None
+        try:
+            wins = list(_blocks(a0.shape, block))
+            for k, win in enumerate(wins, 1):
+                b = win_bounds(win, a0.transform)
+                hits = g.sindex.query(box(*b))
+                if not len(hits):
+                    continue
+                tr = a0.window_transform(win)
+                shape = (int(win.height), int(win.width))
+                ids = rasterize(
+                    ((g.geometry.iloc[i], i + 1) for i in hits),
+                    out_shape=shape, transform=tr, fill=0, dtype="int32",
+                )
+                m0, m1 = a0.read(1, window=win), a1.read(1, window=win)
+                ok = (ids > 0) & (m0 != IGNORE) & (m1 != IGNORE)
+                cells += np.bincount(ids[ok], minlength=n + 1)
+                hit0 += np.bincount(ids[ok & (m0 == 1)], minlength=n + 1)
+                hit1 += np.bincount(ids[ok & (m1 == 1)], minlength=n + 1)
+                if ch is not None:
+                    (lo,) = _ref_shares(ch, [lambda a: a == c.ref_loss_code], b, shape, tr, a0.crs)
+                    lo = np.nan_to_num(lo)
+                    ref_loss += np.bincount(ids[ok], weights=lo[ok], minlength=n + 1)
+                    ref_cells += np.bincount(ids[ok], minlength=n + 1)
+                if k % 200 == 0 or k == len(wins):
+                    print(f"  crowns: {k}/{len(wins)} blocks")
+        finally:
+            if ch is not None:
+                ch.close()
+        cell = abs(a0.transform.a) ** 2
+
+    has = cells[1:] > 0
+    s0 = np.where(has, hit0[1:] / np.maximum(cells[1:], 1), np.nan)
+    s1 = np.where(has, hit1[1:] / np.maximum(cells[1:], 1), np.nan)
+    df = pd.DataFrame(
+        {
+            "tree_id": crowns["tree_id"].astype(str),
+            "year0": y0,
+            "year1": y1,
+            "height_m": crowns["height_m"],
+            "area_m2": crowns["area_m2"],
+            "share0": s0,
+            "share1": s1,
+            "status": crown_status(
+                s0, s1, c.crown_seen_min, c.crown_removed_max, c.crown_thinned_ratio,
+                strict=(c.crown_strict_min_area_m2, c.crown_strict_min_height_m,
+                        c.crown_strict_seen_min, c.crown_strict_removed_max),
+                area=crowns["area_m2"].to_numpy(), height=crowns["height_m"].to_numpy(),
+            ),
+        }
+    )
+    if ref:
+        df["ref_loss_share"] = np.where(
+            ref_cells[1:] > 0, ref_loss[1:] / np.maximum(ref_cells[1:], 1), np.nan
+        )
+    else:
+        df["ref_loss_share"] = np.nan
+    df = df[has].copy()
+    with eng.begin() as con:
+        con.execute(text("TRUNCATE results.crown_change"))
+    df.to_sql("crown_change", eng, schema="results", if_exists="append", index=False)
+
+    counts = df["status"].value_counts().to_dict()
+    area = df.groupby("status")["area_m2"].sum().to_dict()
+    names = ("kept", "thinned", "possible", "removed", "not_seen")
+    summary = {
+        "years": [y0, y1],
+        "crowns": int(len(df)),
+        "status": {k: int(counts.get(k, 0)) for k in names},
+        "km2": {k: round(area.get(k, 0.0) / 1e6, 3) for k in ("thinned", "possible", "removed")},
+    }
+    if ref:
+        seen = df[df["status"] != "not_seen"]
+        rl = seen["ref_loss_share"].fillna(0) >= 0.5
+
+        def pct(a, b):
+            return round(100 * a / b, 1) if b else None
+
+        def pr(sel):
+            return {"crowns": int(sel.sum()),
+                    "precision": pct(int((sel & rl).sum()), int(sel.sum())),
+                    "recall": pct(int((sel & rl).sum()), int(rl.sum()))}
+
+        st = seen["status"]
+        summary["ref"] = {
+            "ref_lost_crowns": int(rl.sum()),
+            "removed": pr(st == "removed"),
+            "possible": pr(st == "possible"),
+            "removed_or_possible": pr(st.isin(["removed", "possible"])),
+            "any_flag": pr(st.isin(["removed", "possible", "thinned"])),
+            "kept_ref_lost_pct": pct(int(((st == "kept") & rl).sum()), int((st == "kept").sum())),
+        }
+    summary["minutes"] = round((time.time() - t0) / 60, 1)
+    log_run(eng, "ml crowns", summary)
+    return summary
+
+
+def _crown_splits(eng):
+    import pandas as pd
+
+    q = (
+        "SELECT c.tree_id, c.height_m, c.area_m2, c.share0, c.share1, c.ref_loss_share, b.split "
+        "FROM results.crown_change c JOIN geom.crowns g USING (tree_id) "
+        "JOIN ml.blocks b ON ST_Intersects(b.geom, ST_PointOnSurface(g.geom)) "
+        "WHERE b.split IN ('val', 'test')"
+    )
+    df = pd.read_sql(q, eng)
+    if df.empty or df["ref_loss_share"].isna().all():
+        raise RuntimeError("no reference shares; run `rooftree ml crowns --ref` first")
+    return df
+
+
+def tune_crowns(cfg: Settings) -> dict:
+    """Grid of crown rules: best F1 on val blocks, then the same rules on test blocks."""
+    from itertools import product
+
+    from rooftree import db
+
+    t0 = time.time()
+    c = cfg.change
+    eng = db.engine(cfg.db)
+    df = _crown_splits(eng)
+    va, te = df[df["split"] == "val"], df[df["split"] == "test"]
+    current = (c.crown_min_area_m2, c.crown_min_height_m, c.crown_seen_min, c.crown_removed_max)
+    grid = list(product(c.tune_min_area_m2, c.tune_min_height_m, c.tune_seen_min,
+                        c.tune_removed_max))
+    rows = []
+    for g in grid:
+        rows.append((scores(*crown_counts(va, *g))["f1"] or 0.0, g))
+    rows.sort(key=lambda r: r[0], reverse=True)
+    best = rows[0][1]
+    keys = ("min_area_m2", "min_height_m", "seen_min", "removed_max")
+
+    def report(d, g):
+        tp, fp, fn = crown_counts(d, *g)
+        return {"removed": tp + fp, "ref_lost": tp + fn, **scores(tp, fp, fn)}
+
+    # reference-lost crowns left out by the size / height filter
+    lost_all = te["ref_loss_share"].fillna(0) >= 0.5
+    kept_in = (te["area_m2"] >= best[0]) & (te["height_m"].fillna(0) >= best[1])
+    summary = {
+        "val_crowns": int(len(va)),
+        "test_crowns": int(len(te)),
+        "combinations": len(grid),
+        "current": dict(zip(keys, current, strict=True)),
+        "best": dict(zip(keys, best, strict=True)),
+        "top5_val_f1": [{"f1": f, **dict(zip(keys, g, strict=True))} for f, g in rows[:5]],
+        "val_current": report(va, current),
+        "val_best": report(va, best),
+        "test_current": report(te, current),
+        "test_best": report(te, best),
+        "test_ref_lost_outside_filter_pct": round(
+            100 * int((lost_all & ~kept_in).sum()) / max(int(lost_all.sum()), 1), 1
+        ),
+        "minutes": round((time.time() - t0) / 60, 1),
+    }
+    log_run(eng, "ml crowns-tune", summary)
+    return summary
+
+
+def crown_check_path(cfg: Settings) -> Path:
+    return ml_dir(cfg) / f"crown_check_{cfg.ml.apply_year}.gpkg"
+
+
+def make_crown_check(cfg: Settings) -> dict:
+    """Random removed and possibly removed crowns for marking in QGIS (existing file kept)."""
+    import geopandas as gpd
+    import pandas as pd
+
+    from rooftree import db
+
+    out = crown_check_path(cfg)
+    if out.exists():
+        raise RuntimeError(f"{out} exists (marks may be in it); delete it to draw new crowns")
+    eng = db.engine(cfg.db)
+    g = gpd.read_postgis(
+        "SELECT tree_id, status, share0, share1, height_m, area_m2, geom "
+        "FROM results.crown_change_map WHERE status IN ('removed', 'possible') ORDER BY tree_id",
+        eng,
+        geom_col="geom",
+    )
+    if g.empty:
+        raise RuntimeError("no removed crowns; run `rooftree ml crowns`")
+    per = cfg.change.crown_check_n
+    parts, totals = [], {}
+    for lvl in ("removed", "possible"):
+        d = g[g["status"] == lvl]
+        totals[lvl] = int(len(d))
+        if len(d):
+            parts.append(d.sample(n=min(per, len(d)), random_state=cfg.change.seed))
+    # mixed order so the level is not guessed while marking
+    s = pd.concat(parts).sample(frac=1, random_state=cfg.change.seed).reset_index(drop=True)
+    s = gpd.GeoDataFrame(s, geometry="geom", crs=g.crs)
+    s.insert(0, "cid", range(1, len(s) + 1))
+    # filled in by hand: 1 tree gone in the apply year, 0 still there; empty when unsure
+    s["truth"] = pd_na_int(len(s))
+    s.to_file(out, layer="crowns", driver="GPKG")
+    return {"file": str(out), "crowns": int(len(s)), "per_level": per, "totals": totals}
+
+
+def score_crown_check(cfg: Settings) -> dict:
+    """Precision of each level from the hand marks."""
+    import geopandas as gpd
+
+    p = crown_check_path(cfg)
+    if not p.exists():
+        raise RuntimeError(f"missing {p}; run `rooftree ml crown-check`")
+    g = gpd.read_file(p, layer="crowns")
+    m = g[g["truth"].notna()]
+    if m.empty:
+        raise RuntimeError("no marks yet: fill the truth column in QGIS (1 gone, 0 still there)")
+
+    def prec(t):
+        n = len(t)
+        if not n:
+            return {"marked": 0, "gone": 0, "precision": None, "margin_95": None}
+        p_hat = float(t.mean())
+        half = 1.96 * (p_hat * (1 - p_hat) / n) ** 0.5
+        return {"marked": n, "gone": int(t.sum()), "precision": round(100 * p_hat, 1),
+                "margin_95": round(100 * half, 1)}
+
+    t = m["truth"].astype(int)
+    out = {"crowns": int(len(g)), "all": prec(t)}
+    for lvl in ("removed", "possible"):
+        out[lvl] = prec(t[(m["status"] == lvl).values])
+    return out

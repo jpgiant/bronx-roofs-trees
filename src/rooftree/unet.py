@@ -66,8 +66,29 @@ def normalise(img: np.ndarray, mean, std) -> np.ndarray:
     return x
 
 
-def augment(x: np.ndarray, y: np.ndarray, rng, jitter: float):
-    """Random flips, 90 degree turns and per-band gain/offset on a (bands, h, w) chip."""
+def sensor_aug(x: np.ndarray, rng, a) -> np.ndarray:
+    """Camera differences on a (bands, h, w) chip: blur, sharpen, coarser pixels, noise."""
+    from scipy import ndimage
+
+    if a.blur_p > 0 and rng.random() < a.blur_p:
+        sig = rng.uniform(0.3, a.blur_sigma_max)
+        x = ndimage.gaussian_filter(x, sigma=(0, sig, sig))
+    elif a.sharpen_p > 0 and rng.random() < a.sharpen_p:
+        amt = rng.uniform(0.2, a.sharpen_max)
+        x = x + amt * (x - ndimage.gaussian_filter(x, sigma=(0, 1.0, 1.0)))
+    if a.resample_p > 0 and rng.random() < a.resample_p:
+        # down to a coarser pixel and back to the chip grid
+        f = rng.uniform(1.1, a.resample_max)
+        h, w = x.shape[1:]
+        small = ndimage.zoom(x, (1, 1 / f, 1 / f), order=1)
+        x = ndimage.zoom(small, (1, h / small.shape[1], w / small.shape[2]), order=1)
+    if a.noise_p > 0 and rng.random() < a.noise_p:
+        x = x + rng.normal(0, a.noise_sd, size=x.shape)
+    return x
+
+
+def augment(x: np.ndarray, y: np.ndarray, rng, jitter: float, sensor=None):
+    """Random flips, 90 degree turns, per-band gain/offset and optional sensor changes."""
     k = int(rng.integers(4))
     x = np.rot90(x, k, axes=(1, 2))
     y = np.rot90(y, k)
@@ -78,6 +99,8 @@ def augment(x: np.ndarray, y: np.ndarray, rng, jitter: float):
         gain = rng.uniform(1 - jitter, 1 + jitter, size=(x.shape[0], 1, 1))
         offset = rng.uniform(-jitter, jitter, size=(x.shape[0], 1, 1))
         x = x * gain + offset
+    if sensor is not None and sensor.enabled:
+        x = sensor_aug(np.ascontiguousarray(x, dtype="float32"), rng, sensor)
     return np.ascontiguousarray(x, dtype="float32"), np.ascontiguousarray(y)
 
 
@@ -108,6 +131,24 @@ def best_threshold(hist: np.ndarray) -> int:
     return best
 
 
+def share_threshold(hist: np.ndarray) -> int:
+    """Bin index whose canopy share (bins >= t) is closest to the reference share."""
+    n = hist.sum()
+    if n == 0:
+        raise ValueError("empty histogram")
+    target = hist[1].sum() / n
+    called = np.cumsum(hist.sum(axis=0)[::-1])[::-1] / n
+    return int(np.argmin(np.abs(called[1:] - target))) + 1
+
+
+def pick_threshold(hist_labels: np.ndarray, hist_lc: np.ndarray, method: str) -> int:
+    if method == "iou_labels":
+        return best_threshold(hist_labels)
+    if method == "share_landcover":
+        return share_threshold(hist_lc)
+    raise ValueError(f"unknown threshold method: {method}")
+
+
 def ndvi_bins(img: np.ndarray) -> np.ndarray:
     """NDVI from red (band 1) and NIR (band 4) as integer bins 0..200."""
     red = img[0].astype("float32")
@@ -123,12 +164,17 @@ def model_dir(cfg: Settings) -> Path:
     return ml_dir(cfg) / "models"
 
 
+def model_stem(cfg: Settings) -> str:
+    tag = cfg.unet.model_tag
+    return f"unet_{cfg.ml.train_year}" + (f"_{tag}" if tag else "")
+
+
 def model_path(cfg: Settings) -> Path:
-    return model_dir(cfg) / f"unet_{cfg.ml.train_year}.pt"
+    return model_dir(cfg) / f"{model_stem(cfg)}.pt"
 
 
 def meta_path(cfg: Settings) -> Path:
-    return model_dir(cfg) / f"unet_{cfg.ml.train_year}.json"
+    return model_dir(cfg) / f"{model_stem(cfg)}.json"
 
 
 def prob_path(cfg: Settings, year: int) -> Path:
@@ -179,6 +225,11 @@ def _read_meta(cfg: Settings) -> dict:
 def _write_meta(cfg: Settings, **kw) -> None:
     meta = {**_read_meta(cfg), **kw}
     meta_path(cfg).write_text(json.dumps(meta, indent=2))
+
+
+def year_threshold(meta: dict, year: int) -> int | None:
+    """Threshold (percent) for one year: calibrated value if stored, else the val pick."""
+    return meta.get("year_thresholds", {}).get(str(year), meta.get("threshold"))
 
 
 def read_blocks(cfg: Settings, eng, splits=("train", "val", "test")):
@@ -307,7 +358,7 @@ def train(cfg: Settings, epochs: int | None = None, batch: int | None = None) ->
                 for _ in range(batch):
                     pos = _random_chip(tr, weights, u.chip_px, u.chip_min_labelled, rng)
                     x, y = _chip(tr, pos, u.chip_px, mean, std)
-                    x, y = augment(x, y, rng, u.jitter)
+                    x, y = augment(x, y, rng, u.jitter, cfg.sensor_aug)
                     xs.append(x)
                     ys.append(y)
                 x = torch.from_numpy(np.stack(xs)).to(device, non_blocking=True)
@@ -357,6 +408,7 @@ def train(cfg: Settings, epochs: int | None = None, batch: int | None = None) ->
                         "std": std,
                         "chip_px": u.chip_px,
                         "train_year": cfg.ml.train_year,
+                        "sensor_aug": cfg.sensor_aug.enabled,
                         "epoch": ep,
                         "val_iou": best,
                     },
@@ -385,7 +437,8 @@ def train(cfg: Settings, epochs: int | None = None, batch: int | None = None) ->
         "log": str(log),
         "minutes": round((time.time() - t0) / 60, 1),
     }
-    log_run(eng, "ml train", {**cfg.unet.model_dump(), **summary})
+    log_run(eng, "ml train", {**cfg.unet.model_dump(), "sensor_aug": cfg.sensor_aug.model_dump(),
+                              **summary})
     return summary
 
 
@@ -410,7 +463,7 @@ def predict(cfg: Settings, year: int | None = None) -> dict:
     device = _device()
     model, ck = _load(cfg, device)
     mean, std = ck["mean"], ck["std"]
-    thr = _read_meta(cfg).get("threshold")
+    thr = year_threshold(_read_meta(cfg), year)
     amp = device.type == "cuda"
 
     src_path = naip_path(cfg, year)
@@ -573,20 +626,24 @@ def evaluate(cfg: Settings) -> dict:
             ok = has_img & (lab != IGNORE)
             H[s]["unet"]["labels"] += hist_counts(pr[ok], lab[ok], 101)
             H[s]["ndvi"]["labels"] += hist_counts(nd[ok], lab[ok], NDVI_BINS)
+            bounds = win_bounds(w, prob_src.transform)
+            share = _landcover_share(lc, bounds, shape, tr, prob_src.crs)
+            lc_ok = has_img & np.isfinite(share)
+            ref = (np.nan_to_num(share) >= 0.5).astype("uint8")
+            H[s]["unet"]["landcover"] += hist_counts(pr[lc_ok], ref[lc_ok], 101)
+            H[s]["ndvi"]["landcover"] += hist_counts(nd[lc_ok], ref[lc_ok], NDVI_BINS)
             if s == "test":
-                bounds = win_bounds(w, prob_src.transform)
-                share = _landcover_share(lc, bounds, shape, tr, prob_src.crs)
-                lc_ok = has_img & np.isfinite(share)
-                ref = (np.nan_to_num(share) >= 0.5).astype("uint8")
-                H[s]["unet"]["landcover"] += hist_counts(pr[lc_ok], ref[lc_ok], 101)
-                H[s]["ndvi"]["landcover"] += hist_counts(nd[lc_ok], ref[lc_ok], NDVI_BINS)
                 both = lc_ok & (lab != IGNORE)
                 ours, theirs = lab[both] == 1, ref[both] == 1
                 lab_vs_lc[0] += int((ours & theirs).sum())
                 lab_vs_lc[1] += int((ours & ~theirs).sum())
                 lab_vs_lc[2] += int((~ours & theirs).sum())
 
-    thr = {m: best_threshold(H["val"][m]["labels"]) for m in ("unet", "ndvi")}
+    method = cfg.unet.threshold_method
+    thr = {
+        m: pick_threshold(H["val"][m]["labels"], H["val"][m]["landcover"], method)
+        for m in ("unet", "ndvi")
+    }
     rows = []
     for m in ("unet", "ndvi"):
         for r in ("labels", "landcover"):
@@ -607,13 +664,23 @@ def evaluate(cfg: Settings) -> dict:
             ),
             rows,
         )
-    _write_meta(cfg, threshold=thr["unet"], ndvi_threshold=round(thr["ndvi"] / 100 - 1, 2))
+    # apply-year thresholds were matched to the old training threshold
+    stale = sorted(_read_meta(cfg).get("year_thresholds", {}))
+    _write_meta(
+        cfg,
+        threshold=thr["unet"],
+        threshold_method=method,
+        ndvi_threshold=round(thr["ndvi"] / 100 - 1, 2),
+        year_thresholds={},
+    )
     canopy = canopy_from_prob(cfg, year)
     summary = {
         "val_blocks": sum(b["split"] == "val" for b in blocks),
         "test_blocks": sum(b["split"] == "test" for b in blocks),
         "threshold": thr["unet"] / 100,
+        "threshold_method": method,
         "ndvi_threshold": round(thr["ndvi"] / 100 - 1, 2),
+        "stale_years": stale,
         "scores": rows,
         "canopy_file": canopy["file"],
         "canopy_pct": canopy["canopy_pct"],
@@ -624,12 +691,12 @@ def evaluate(cfg: Settings) -> dict:
 
 
 def canopy_from_prob(cfg: Settings, year: int) -> dict:
-    """1/0 canopy map from a probability raster and the stored threshold."""
+    """1/0 canopy map from a probability raster and the threshold for that year."""
     import rasterio
 
     from rooftree.ml import _blocks, _cog
 
-    thr = _read_meta(cfg).get("threshold")
+    thr = year_threshold(_read_meta(cfg), year)
     if thr is None:
         raise RuntimeError("no threshold yet; run `rooftree ml evaluate`")
     src_p = prob_path(cfg, year)

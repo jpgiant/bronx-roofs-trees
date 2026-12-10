@@ -52,3 +52,20 @@ CREATE TABLE IF NOT EXISTS results.tract_canopy_change (
     adjusted_pts double precision,         -- change_pts - noise_pts
     beyond_noise boolean                   -- abs(adjusted_pts) >= min_change_pts
 );
+
+-- per LiDAR crown: share mapped as canopy in both U-Net maps
+CREATE TABLE IF NOT EXISTS results.crown_change (
+    tree_id        text PRIMARY KEY,       -- geom.crowns key
+    year0          int,
+    year1          int,
+    height_m       double precision,
+    area_m2        double precision,
+    share0         double precision,       -- crown cells mapped as canopy, training year
+    share1         double precision,       -- same, apply year
+    status         text,                   -- kept / thinned / possible / removed / not_seen
+    ref_loss_share double precision        -- 2017-2021 reference loss share (checks only)
+);
+
+CREATE OR REPLACE VIEW results.crown_change_map AS
+SELECT c.tree_id, c.status, c.share0, c.share1, c.height_m, c.area_m2, g.geom
+FROM results.crown_change c JOIN geom.crowns g USING (tree_id);

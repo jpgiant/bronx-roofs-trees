@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tomllib
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, field_validator
 
@@ -254,6 +255,8 @@ class Unet(BaseModel):
     jitter: float = 0.15
     predict_block_px: int = 1024
     predict_margin_px: int = 64
+    threshold_method: Literal["share_landcover", "iou_labels"] = "share_landcover"
+    model_tag: str = "aug"
     seed: int = 42
 
     @field_validator("chip_px", "predict_block_px", "predict_margin_px")
@@ -271,6 +274,32 @@ class Unet(BaseModel):
         return v
 
 
+class SensorAug(BaseModel):
+    enabled: bool = True
+    blur_p: float = 0.3
+    blur_sigma_max: float = 1.2
+    sharpen_p: float = 0.3
+    sharpen_max: float = 1.5
+    resample_p: float = 0.3
+    resample_max: float = 1.6
+    noise_p: float = 0.2
+    noise_sd: float = 0.05
+
+    @field_validator("blur_p", "sharpen_p", "resample_p", "noise_p")
+    @classmethod
+    def _prob(cls, v):
+        if not 0 <= v <= 1:
+            raise ValueError(f"must be between 0 and 1: {v}")
+        return v
+
+    @field_validator("resample_max")
+    @classmethod
+    def _coarser(cls, v):
+        if v <= 1.1:
+            raise ValueError(f"must be above 1.1: {v}")
+        return v
+
+
 class Change(BaseModel):
     hole_fill_m2: float = 25
     min_patch_m2: float = 10
@@ -283,8 +312,24 @@ class Change(BaseModel):
     ref_canopy_class: int = 1
     ref_gain_code: int = 2
     ref_loss_code: int = 3
+    calib_radius_m: float = 6.0
+    calib_growth_pct: float = 0.0
+    crown_min_area_m2: float = 10.0
+    crown_seen_min: float = 0.5
+    crown_removed_max: float = 0.15
+    crown_thinned_ratio: float = 0.5
+    crown_min_height_m: float = 0.0
+    crown_check_n: int = 50
+    crown_strict_min_area_m2: float = 30.0
+    crown_strict_min_height_m: float = 8.0
+    crown_strict_seen_min: float = 0.7
+    crown_strict_removed_max: float = 0.02
+    tune_min_area_m2: list[float] = [10, 15, 20, 30, 50]
+    tune_min_height_m: list[float] = [0, 4, 6, 8]
+    tune_seen_min: list[float] = [0.5, 0.6, 0.7, 0.8]
+    tune_removed_max: list[float] = [0.02, 0.05, 0.1, 0.15, 0.2]
 
-    @field_validator("hole_fill_m2", "min_patch_m2", "min_change_m2", "interior_m")
+    @field_validator("hole_fill_m2", "min_patch_m2", "min_change_m2", "interior_m", "calib_radius_m")
     @classmethod
     def _not_negative(cls, v):
         if v < 0:
@@ -358,6 +403,7 @@ class Settings(BaseModel):
     trees: Trees = Trees()
     ml: Ml = Ml()
     unet: Unet = Unet()
+    sensor_aug: SensorAug = SensorAug()
     change: Change = Change()
     paths: Paths = Paths()
     sources: Sources

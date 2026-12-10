@@ -121,6 +121,20 @@ patience          = 8         # stop after this many epochs without a better val
 jitter            = 0.15      # brightness/contrast jitter per band
 predict_block_px  = 1024      # prediction window (multiple of 32)
 predict_margin_px = 64        # context read around each window, then cropped
+threshold_method  = "share_landcover"  # val canopy share = 2017 land cover; or "iou_labels"
+model_tag         = "aug"     # model file unet_<year>_<tag>.pt; "" = first model without sensor changes
+
+[sensor_aug]
+# camera differences added to training chips (off: enabled = false)
+enabled        = true
+blur_p         = 0.3      # share of chips blurred
+blur_sigma_max = 1.2      # Gaussian sigma, cells
+sharpen_p      = 0.3      # share of chips sharpened (unsharp mask), if not blurred
+sharpen_max    = 1.5      # unsharp amount
+resample_p     = 0.3      # share of chips sent through a coarser pixel and back
+resample_max   = 1.6      # coarsest pixel, x cell size
+noise_p        = 0.2
+noise_sd       = 0.05     # in normalised units
 seed              = 42
 
 [change]
@@ -136,6 +150,27 @@ seed           = 42
 ref_canopy_class = 1
 ref_gain_code  = 2
 ref_loss_code  = 3
+# apply-year threshold: canopy share around street trees present in both years kept equal
+calib_radius_m   = 6.0   # disc around each street-tree point (crown plus edge)
+calib_growth_pct = 0.0   # allowed growth of that share between the years
+# per-crown change (LiDAR crowns from `rooftree trees`)
+crown_min_area_m2   = 10    # smaller crowns skipped
+crown_seen_min      = 0.5   # crown share mapped as canopy in the training year to be assessed
+crown_removed_max   = 0.15  # apply-year share at or below this: removed
+crown_thinned_ratio = 0.5   # apply/training share below this (not removed): thinned
+crown_min_height_m  = 0     # shorter crowns skipped
+crown_check_n       = 50    # crowns per level drawn for the QGIS hand check
+# "removed" level; other crowns flagged by crown_removed_max are "possible"
+# (picked with `ml crowns-tune` on val blocks)
+crown_strict_min_area_m2  = 30
+crown_strict_min_height_m = 8
+crown_strict_seen_min     = 0.7
+crown_strict_removed_max  = 0.02
+# grid for `ml crowns-tune` (picked on val blocks, scored on test blocks)
+tune_min_area_m2  = [10, 15, 20, 30, 50]
+tune_min_height_m = [0, 4, 6, 8]
+tune_seen_min     = [0.5, 0.6, 0.7, 0.8]
+tune_removed_max  = [0.02, 0.05, 0.1, 0.15, 0.2]
 
 [paths]
 data_dir = "data"         # relative to the repo root, or an absolute path

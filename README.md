@@ -46,14 +46,18 @@ rooftree ingest --only landcover   # NYC 2017 land cover (6 in) clipped -> data/
 rooftree ml lc-check         # CHM canopy vs land cover -> results.tract_landcover
 rooftree ml naip             # NAIP 2017 mosaic on the project grid -> data/ml/naip_2017.tif
 rooftree ml labels           # LiDAR canopy labels + train/val/test blocks -> ml.blocks
-rooftree ml train            # U-Net on the train blocks -> data/ml/models/unet_2017.pt
+rooftree ml train            # U-Net on the train blocks -> data/ml/models/unet_2017_aug.pt
 rooftree ml predict          # canopy probability -> data/ml/canopy_2017_prob.tif
 rooftree ml evaluate         # thresholds on val, scores on test -> results.ml_scores, canopy_2017.tif
 rooftree ml naip --year 2022 # later year on the same grid
 rooftree ml predict --year 2022
-rooftree ml change           # 2017 vs 2022 per cell and tract -> results.tract_canopy_change
+rooftree ml calibrate        # optional: 2022 threshold matched on street trees (not used)
+rooftree ml change           # pixel change per cell and tract -> results.tract_canopy_change (check only)
 rooftree ingest --only canopy2021  # 2021 NYC land cover + 2017-2021 canopy change (reference)
 rooftree ml ref              # 2022 map and change vs the 2021 reference
+rooftree ml crowns --ref     # per LiDAR crown: kept / thinned / possible / removed -> results.crown_change
+rooftree ml crowns-tune      # crown rules: picked on val blocks, scored on test blocks
+rooftree ml crown-check      # 50 removed + 50 possible crowns to mark in QGIS; then: --score
 rooftree ml points           # check points to mark in QGIS; then: rooftree ml points --score
 ```
 
@@ -268,115 +272,189 @@ NIR input channel starts from the RGB weights. Inputs are NAIP bands 1-4 scaled 
 mean and std of the train blocks.
 
 - Training: 256 x 256 chips at random positions inside train blocks (chips with < 20%
-  labelled cells skipped), weighted by labelled cells per block; flips, 90 degree turns and
-  per-band gain/offset jitter (+-15%); BCE + Dice loss with 255 ignored; AdamW 1e-3 with
-  cosine decay, batch 8, mixed precision; 2,000 chips per epoch, up to 40 epochs, stop
-  after 8 without a better val IoU. Per-epoch log: `data/ml/models/unet_2017_log.csv`.
+  labelled cells skipped), weighted by labelled cells per block; BCE + Dice loss with 255
+  ignored; AdamW 1e-3 with cosine decay, batch 8, mixed precision; 2,000 chips per epoch,
+  up to 40 epochs, stop after 8 without a better val IoU.
+- Augmentation: flips, 90 degree turns, per-band gain/offset jitter (+-15%), and sensor
+  changes (`[sensor_aug]`): Gaussian blur (30% of chips, sigma up to 1.2 cells) or unsharp
+  sharpening (30%, amount up to 1.5), a pass through a coarser pixel (30%, up to 1.6x) and
+  light noise (20%). The sensor changes make the crown boundary less dependent on image
+  sharpness, which differs between NAIP flights.
+- Model file: `data/ml/models/unet_2017_aug.pt` (`model_tag = "aug"`); the first model
+  without sensor changes stays as `unet_2017.pt` (`model_tag = ""`).
 - Validation: fixed 4 x 4 chip grid per val block, IoU at 0.5 picks the checkpoint.
-- Prediction: 1,024 px windows read with a 64 px margin (cropped after), so window edges
-  have context and no seams; cells outside the borough or without image are no-data.
-  Probability stored as percent (0-100).
-- Evaluation: thresholds for the U-Net and for NDVI (baseline) chosen on val blocks by
-  IoU, then scored once on test blocks against the LiDAR labels and against the NYC 2017
-  land cover (cells with >= 50% land cover canopy). The LiDAR labels are also scored
-  against the land cover (on their labelled cells), as a yardstick for what they can teach.
+- Prediction: 1,024 px windows read with a 64 px margin (cropped after); probability
+  stored as percent (0-100).
+- Threshold (`threshold_method = "share_landcover"`): the cut-off on val blocks where the
+  model's canopy share equals the NYC 2017 land cover share. Picking by best IoU against
+  the LiDAR labels (`"iou_labels"`, first model) favoured recall and drew crowns too wide
+  (28.1% canopy); an unbiased total matters for any later comparison between years.
+  NDVI (baseline) uses the same rule. Scores are then computed once on test blocks.
 
-Results (RTX 3050 Laptop 4 GB, 40 epochs in 21.6 min; prediction 0.5 min, evaluation 0.5 min):
+Results (RTX 3050 Laptop 4 GB, 40 epochs in 33.0 min; prediction 0.5 min per year):
 
 ```mermaid
 xychart-beta
     title "Validation IoU per epoch (%)"
     x-axis "Epoch" 1 --> 40
-    y-axis "IoU (%)" 50 --> 70
-    line [52.6, 59.2, 59.3, 60.3, 62.3, 62.9, 63.8, 63.9, 63.0, 64.4, 64.1, 64.6, 65.5, 63.8, 65.7, 65.6, 64.7, 64.8, 65.3, 65.7, 65.7, 65.2, 66.4, 67.1, 66.6, 67.0, 67.9, 67.5, 67.4, 67.4, 68.2, 68.3, 68.3, 68.4, 67.9, 68.3, 68.4, 68.5, 68.3, 68.1]
+    y-axis "IoU (%)" 55 --> 70
+    line [59.2, 59.0, 60.8, 60.2, 62.5, 63.4, 63.5, 64.2, 63.7, 64.4, 65.1, 65.0, 65.0, 65.1, 65.6, 65.7, 65.9, 65.4, 65.5, 66.6, 66.6, 66.5, 67.0, 67.1, 67.9, 67.3, 67.6, 67.2, 67.8, 67.9, 68.0, 68.1, 67.8, 68.6, 68.4, 68.5, 68.4, 68.4, 68.5, 68.6]
 ```
 
 ```mermaid
 xychart-beta
     title "Loss per epoch"
     x-axis "Epoch" 1 --> 40
-    y-axis "BCE + Dice" 0.4 --> 0.8
-    line [0.704, 0.648, 0.627, 0.602, 0.594, 0.581, 0.558, 0.565, 0.561, 0.547, 0.54, 0.547, 0.535, 0.536, 0.533, 0.53, 0.519, 0.522, 0.518, 0.508, 0.511, 0.509, 0.504, 0.502, 0.495, 0.495, 0.493, 0.495, 0.49, 0.489, 0.482, 0.484, 0.479, 0.477, 0.479, 0.479, 0.474, 0.476, 0.472, 0.475]
-    line [0.788, 0.63, 0.617, 0.618, 0.575, 0.562, 0.547, 0.551, 0.546, 0.532, 0.531, 0.527, 0.516, 0.539, 0.517, 0.517, 0.525, 0.523, 0.518, 0.508, 0.509, 0.511, 0.502, 0.491, 0.498, 0.49, 0.477, 0.481, 0.486, 0.485, 0.473, 0.471, 0.472, 0.469, 0.497, 0.474, 0.469, 0.467, 0.477, 0.48]
+    y-axis "BCE + Dice" 0.4 --> 0.75
+    line [0.695, 0.641, 0.618, 0.603, 0.591, 0.576, 0.565, 0.559, 0.559, 0.552, 0.542, 0.542, 0.538, 0.537, 0.533, 0.534, 0.528, 0.525, 0.525, 0.52, 0.514, 0.51, 0.513, 0.505, 0.505, 0.503, 0.496, 0.5, 0.49, 0.486, 0.49, 0.484, 0.48, 0.477, 0.482, 0.481, 0.48, 0.477, 0.472, 0.476]
+    line [0.627, 0.616, 0.6, 0.61, 0.57, 0.544, 0.557, 0.537, 0.552, 0.54, 0.527, 0.528, 0.526, 0.527, 0.514, 0.519, 0.511, 0.516, 0.523, 0.501, 0.497, 0.503, 0.494, 0.494, 0.48, 0.485, 0.484, 0.487, 0.479, 0.478, 0.477, 0.475, 0.479, 0.469, 0.471, 0.469, 0.471, 0.47, 0.469, 0.466]
 ```
 
-Lines: train loss (first series) and validation loss (second). Validation loss starts
-higher at epoch 1, then sits at or just below train loss (train chips are augmented, so
-harder); the two fall together, so no overfitting.
-Best checkpoint: epoch 38, val IoU 68.5% at 0.5.
+Lines: train loss (first series) and validation loss (second). Validation loss stays at
+or below train loss (train chips are augmented, so harder); the two fall together, so no
+overfitting. Best checkpoint: epoch 34, val IoU 68.6% at 0.5 (first model: 68.5%, so the
+sensor changes cost no accuracy on 2017).
 
-Test blocks (20 blocks never used for training or choices), thresholds picked on val:
-U-Net 0.42, NDVI 0.43.
+Test blocks (20 blocks never used for training or choices); thresholds picked on val:
+U-Net 0.70, NDVI 0.46.
 
 | Model | Reference | IoU | Precision | Recall | F1 |
 |---|---|---|---|---|---|
-| U-Net | LiDAR labels | 68.8 | 75.2 | 88.9 | 81.5 |
-| NDVI | LiDAR labels | 52.8 | 63.8 | 75.5 | 69.1 |
-| U-Net | Land cover 2017 | **75.3** | 80.8 | 91.7 | 85.9 |
-| NDVI | Land cover 2017 | 59.1 | 70.4 | 78.8 | 74.3 |
+| U-Net | LiDAR labels | 68.0 | 78.5 | 83.5 | 80.9 |
+| NDVI | LiDAR labels | 52.6 | 67.6 | 70.3 | 68.9 |
+| U-Net | Land cover 2017 | **76.0** | 86.0 | 86.7 | 86.3 |
+| NDVI | Land cover 2017 | 59.3 | 75.3 | 73.7 | 74.5 |
 | LiDAR labels | Land cover 2017 | 74.8 | 87.8 | 83.5 | 85.6 |
 
 ```mermaid
 xychart-beta
     title "Test IoU against the NYC 2017 land cover (%)"
-    x-axis ["NDVI", "LiDAR labels", "U-Net"]
+    x-axis ["NDVI", "LiDAR labels", "U-Net (IoU threshold)", "U-Net (share threshold)"]
     y-axis "IoU (%)" 0 --> 100
-    bar [59.1, 74.8, 75.3]
+    bar [59.3, 74.8, 75.3, 76.0]
 ```
 
-- The U-Net beats the NDVI baseline by 16 points: NDVI cannot separate lawns, fields and
+- The U-Net beats the NDVI baseline by 17 points: NDVI cannot separate lawns, fields and
   cemeteries from trees.
-- Against the land cover the U-Net scores as high as its LiDAR labels, with the opposite
-  error: the labels are conservative (precision 87.8, recall 83.5), the U-Net generous
-  (precision 80.8, recall 91.7). The U-Net row also includes the building-edge cells the
-  labels leave out.
-- Canopy in `canopy_2017.tif`: 28.1% of the borough, against 24.8% in the land cover and
-  21.1% in the CHM (recall / precision = 1.13). Likely causes: mixed 1 m pixels at crown
-  edges, late-summer leaf-on imagery, shadows on grass. Borough canopy figures use the CHM
-  or the land cover; the model is used for change, where the same bias applies to both
-  years.
-- QGIS check: lawns, meadows, sports fields and roads are left out; the only false canopy
-  seen is thin streaks on open lawns (shadows of posts and poles). Street trees are
-  picked up. Crown edges come out slightly rounded and wide, and small gaps inside forest
-  are filled, the likely source of the extra canopy.
+- The U-Net scores slightly above its own LiDAR labels: the labels leave out building
+  edges, bridges and leaf-off crowns, which the model maps from the image.
+- With the share threshold, precision and recall are balanced (86.0 / 86.7; first
+  model at 0.42: 80.8 / 91.7) and canopy in `canopy_2017.tif` is 24.9% (land cover 24.8%,
+  CHM 21.1%).
+- QGIS check (first model): lawns, meadows, sports fields and roads are left out; the only
+  false canopy seen was thin streaks on open lawns (pole shadows); street trees are
+  picked up.
+- NAIP 2022 at the same threshold: 22.6% canopy; against the 2021 land cover (26.7%,
+  TNC / UVM SAL) IoU 69.4, precision 89.1, recall 75.9. The 2022 map is reliable where it
+  marks canopy but misses about a quarter of it (crisper 2022 crowns, two flight dates).
+  Trade-off: the first model at 0.42 gave IoU 70.2 on 2022 (25.3% canopy); the stricter
+  threshold that removes the 2017 bias makes 2022 more conservative. Change is measured
+  per crown (below), which is robust to this.
 
 ### Canopy change
 
-The two U-Net maps are compared after the same clean-up: holes under 25 m2 inside canopy
-filled (shadowed gaps between crowns), patches under 10 m2 dropped. Lost and gained
-patches under 50 m2 count as unchanged.
+Question: where were trees lost between 2017 (LiDAR + NAIP) and 2022 (NAIP)?
+Reference for checks only: 2021 NYC land cover and 2017-2021 canopy change (TNC / UVM SAL,
+LiDAR in both years, 6 in, CC BY-NC-SA 4.0); not used in any output.
 
-- NAIP 2022 is flown at 0.6 m and averaged to 1 m, so its crowns are crisper than the
-  native 1 m NAIP 2017; the model draws tighter crowns and opens crown gaps on 2022.
-  Part of the raw difference is therefore imagery, not trees.
-- Noise floor: canopy lost deep inside 2017 forest (>= 30 m from its edge) and canopy
-  gained deep inside 2017 open ground are taken as artefacts; their rates give the change
-  each tract would show from noise alone (`noise_pts`), and `adjusted_pts` is the change
-  beyond it. A tract counts as changed when `adjusted_pts` is at least 2 points.
-- Outputs: `results.tract_canopy_change`; `data/ml/canopy_change_2017_2022.tif`
-  (0 none, 1 kept, 2 lost, 3 gained); `data/ml/canopy_share_change_2017_2022.tif`
-  (10 m cells, change in percent points).
-- Checks: the 2022 map and the change map against the 2021 NYC land cover and its
-  2017-2021 canopy change (TNC / UVM SAL, 6 in); 200 random points (50 per change class)
-  marked by hand on NAIP 2017 and 2022.
+#### Pixel change (not used as a product)
 
-First results (provisional, before the reference check):
+`ml change` compares the two U-Net maps after the same clean-up (holes under 25 m2
+filled, patches under 10 m2 dropped, changes under 50 m2 ignored), with a noise floor
+from stable areas (canopy lost deep inside 2017 forest, gained deep inside open ground).
+Four rounds, each checked with `ml ref` against the reference:
 
-| | 2017 | 2022 |
-|---|---|---|
-| NAIP pixel | 1 m native | 0.6 m, averaged to 1 m |
-| Prediction time | 0.5 min | 0.8 min |
-| U-Net canopy (after clean-up) | 28.1% | 25.4% |
+| Round | 2017 canopy | 2022 canopy | Net change | Loss precision | Gain recall |
+|---|---|---|---|---|---|
+| First model, IoU threshold | 28.1% | 25.4% | -3.1 km2 | 26.7% | 13.0% |
+| + 2022 threshold matched on street trees | 28.1% | 26.5% | -2.0 km2 | 28.5% | 14.9% |
+| + 2017 threshold matched to land cover | 25.0% | 23.5% | -2.0 km2 | 25.0% | 16.6% |
+| Sensor-augmented model, one threshold | 25.0% | 22.7% | -2.5 km2 | 27.1% | 12.9% |
+| Reference 2017-2021 | 24.8% | 26.7% (2021) | **+3.9 km2** | | |
 
-- Raw change -2.67 points; lost patches 6.03 km2, gained 2.94 km2.
-- Stable forest interior lost 3.57% and stable open interior gained 1.15%; noise floor
-  -0.17 points, adjusted change -2.5 points; 191 of 361 tracts lose beyond the 2-point
-  band, 6 gain. Top-20 priority tracts -1.57 points, others -2.82.
-- Not yet taken as tree loss. In QGIS, 2017 street-tree crowns are drawn larger than the
-  trees and 2022 crowns match NAIP 2022; forests are speckled with crown gaps in 2022.
-  The interior noise floor cannot see this edge effect, the loss is spread over most
-  tracts, and it grows with the amount of canopy: the signs of an imagery shift rather
-  than removals. The 2017-2021 TNC change map (LiDAR in both years) is the deciding check.
+```mermaid
+xychart-beta
+    title "Net canopy change 2017-2022 by round vs reference 2017-2021 (km2)"
+    x-axis ["Round 1", "Round 2", "Round 3", "Round 4", "Reference"]
+    y-axis "km2" -4 --> 4
+    bar [-3.1, -2.0, -2.0, -2.5, 3.9]
+```
+
+The pixel maps show a loss where the reference shows a gain, in every round. Why:
+
+- Crown edges move with the imagery. NAIP 2022 (0.6 m averaged to 1 m, July and
+  September flights) gives crisper, tighter crowns than NAIP 2017 (1 m, Aug-Sep), so
+  every crown edge can flip to "lost". Over millions of edge cells this adds up to
+  2-4 points, more than the real change (about +2 points over 2017-2021).
+- The shift is not uniform: street trees and forest interiors are off by different
+  amounts, so a single threshold cannot correct both.
+- Matching thresholds on trees present in both years also removes real crown growth,
+  which is most of the reference gain.
+- Sensor augmentation steadied forest interiors (stable-forest loss 2.2%, from 3.6-6.2%)
+  but did not remove the edge shift.
+
+#### Crown change (`ml crowns`)
+
+Each LiDAR crown from `rooftree trees` (>= 10 m2; 239,597 crowns) is checked as a whole:
+the share of its cells mapped as canopy in 2017 (`share0`) and in 2022 (`share1`).
+Edge shrinkage lowers a crown's share a little; a removed tree takes it to about zero.
+
+- not_seen: share0 < 0.5 (crown not clearly mapped in 2017; skipped)
+- removed: >= 30 m2, >= 8 m tall, share0 >= 0.7 and share1 <= 0.02
+- possible: share1 <= 0.15, not removed
+- thinned: share1 < half of share0
+- kept: the rest
+
+The strict rule for "removed" was picked with `ml crowns-tune`: 400 rule sets scored by
+F1 against the reference loss on val blocks, then scored once on test blocks
+(val F1 52.2, test F1 52.0). All five best rule sets share height >= 8 m and share1 <= 0.02.
+
+Results (whole borough, `results.crown_change`, view `results.crown_change_map`):
+
+| Status | Crowns | Area | Precision vs reference | Recall vs reference | Precision by eye (n) |
+|---|---|---|---|---|---|
+| Removed | 7,876 | 0.65 km2 | 48.7% | 30.9% | **62.2% +- 14.2 (45)** |
+| Possible | 17,904 | 0.84 km2 | 32.6% | 47.0% | 31.8% +- 13.8 (44) |
+| Removed + possible | 25,780 | 1.49 km2 | 37.5% | **78.0%** | 47.2% +- 10.4 (89) |
+| Thinned | 12,942 | 1.10 km2 | | | |
+| Kept | 137,294 | | 0.9% lost in reference | | |
+| Not seen in 2017 | 63,581 | | | | |
+
+```mermaid
+xychart-beta
+    title "Share of reference-lost trees found (recall, %)"
+    x-axis ["Pixel loss", "Removed", "Possible", "Removed + possible"]
+    y-axis "Recall (%)" 0 --> 100
+    bar [34.8, 30.9, 47.0, 78.0]
+```
+
+```mermaid
+xychart-beta
+    title "Precision of the removal flags (%): reference vs hand check"
+    x-axis ["Pixel loss (ref)", "Removed (ref)", "Removed (eye)", "Possible (ref)", "Possible (eye)"]
+    y-axis "Precision (%)" 0 --> 100
+    bar [27.1, 48.7, 62.2, 32.6, 31.8]
+```
+
+- Recall of lost crowns rises from 35% (pixel loss) to 78% (removed + possible); a crown
+  called kept is lost in the reference in only 0.9% of cases.
+- Hand check (`ml crown-check`): 50 random crowns per level, shuffled, status column
+  hidden, marked on NAIP 2017 vs 2022 (1 gone, 0 still there); 11 of 100 left unmarked
+  (too blurry, or hidden by a leaning building).
+- "Removed" scores higher by eye (62%) than against the reference (49%): the reference
+  ends in 2021, so trees cut in 2021-2022 count as false there. "Possible" agrees in
+  both checks (about 32%).
+- Use: "removed" = likely removed since 2017 (about 6 in 10 confirmed by eye);
+  "possible" = a screening list for field checks, not a finding.
+
+Known limits:
+
+- Trees under 8 m or under 30 m2 are never "removed", only "possible": half of the
+  reference losses are such small or young trees.
+- False removals: crowns that were not trees in the 2017 image (building edges, poles,
+  or trees cut between the LiDAR flight in May-July and the NAIP flight in Aug-Sep 2017),
+  and trees hidden in 2022 by relief displacement of tall buildings.
+- New trees are not covered: a tree planted after 2017 has no LiDAR crown.
 
 ## Data vintages
 
