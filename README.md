@@ -4,6 +4,8 @@ Rooftop solar potential and tree canopy for the Bronx, New York, from the 2017 N
 
 Live map: https://bronxroofstrees.pages.dev
 
+![Whole Bronx: rooftop sun on the left, tree canopy on the right](docs/img/site-overview.png)
+
 ## Setup
 
 Requirements: Miniforge, PostgreSQL 18 with PostGIS.
@@ -606,6 +608,17 @@ Features:
   satellite); Esri World Imagery toggle.
 - About dialog: plain-language "How it was made" (including the U-Net canopy model) and
   all data sources.
+
+![Fieldston at zoom 17, 21 June 2 pm: roof sun and shade on the left, crowns on the right, pink trees vs solar conflicts, roof card](docs/img/site-fieldston.png)
+
+![Neighbourhoods tab: 2x2 tract classes with the group definitions](docs/img/site-neighbourhoods.png)
+
+<p>
+  <img src="docs/img/site-mobile.jpeg" alt="Phone layout: sun dial bar, map and bottom sheet" width="300">
+  <img src="docs/img/site-3d.png" alt="Fieldston LiDAR showcase in Eptium" width="520">
+</p>
+
+Phone layout (bottom sheet) and the Fieldston LiDAR showcase (5.55 million points) in Eptium.
 
 Local test:
 
