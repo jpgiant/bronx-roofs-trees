@@ -6,6 +6,64 @@ Live map: https://bronxroofstrees.pages.dev
 
 ![Whole Bronx: rooftop sun on the left, tree canopy on the right](docs/img/site-overview.png)
 
+## System design
+
+```mermaid
+flowchart LR
+    subgraph Sources
+        NOAA[NOAA Digital Coast<br/>2017 LiDAR, COPC on S3]
+        NYC[NYC Open Data<br/>footprints, street trees,<br/>structures, land cover 2017]
+        CEN[Census ACS + TIGER,<br/>NYC HVI 2020]
+        PV[PVGIS TMY weather]
+        NAIP[NAIP 2017 + 2022<br/>Planetary Computer STAC]
+        TNC[TNC 2021 land cover<br/>reference, checks only]
+    end
+    subgraph Rasters["Rasters, data/"]
+        LAZ[(284 COPC tiles<br/>17 GB)]
+        GRID[(DTM, DSM, nDSM, CHM<br/>0.5 m COG)]
+        ML[(NAIP mosaics, labels,<br/>canopy 2017 + 2022)]
+    end
+    subgraph GPU["Laptop GPU"]
+        UNET[U-Net, ResNet-34<br/>PyTorch + smp]
+    end
+    subgraph PostGIS["PostgreSQL 18 + PostGIS"]
+        RAW[(raw: inputs)]
+        GEOM[(geom: roof faces,<br/>treetops, crowns)]
+        RES[(results: solar, tracts,<br/>crown change, conflict)]
+    end
+    subgraph Outputs
+        WEB[data/web: PMTiles,<br/>GeoJSON, COPC clip,<br/>shade snapshots]
+        R2[Cloudflare R2]
+        SITE[MapLibre site on<br/>Cloudflare Pages]
+        EPT[Eptium 3D viewer]
+        QGIS[QGIS checks]
+    end
+    NOAA -->|rooftree lidar| LAZ
+    NYC & CEN & PV -->|rooftree ingest| RAW
+    LAZ -->|rooftree grid<br/>PDAL| GRID
+    GRID & RAW -->|rooftree roofs<br/>RANSAC, Open3D| GEOM
+    GEOM -->|rooftree solar<br/>pvlib, horizons| RES
+    GRID -->|rooftree trees<br/>watershed| GEOM
+    NAIP -->|rooftree ml naip| ML
+    GRID -->|ml labels| ML
+    ML -->|ml train| UNET
+    UNET -->|ml predict| ML
+    ML & GEOM -->|ml crowns| RES
+    TNC -.->|ml ref| RES
+    RES -->|rooftree conflict| RES
+    RES & GRID & LAZ -->|rooftree export| WEB
+    RES --> QGIS
+    WEB -->|rclone| R2
+    R2 --> SITE
+    R2 --> EPT
+    SITE -->|3D link| EPT
+```
+
+LiDAR becomes surface rasters (DTM, DSM, CHM); roof faces, solar, crowns and tract figures
+live in PostGIS; a U-Net trained on 2017 aerial imagery with LiDAR labels maps canopy in
+2017 and 2022 for the per-crown change; `rooftree export` turns the results into static
+files served from R2 to the site. Each step is described in the sections below.
+
 ## Setup
 
 Requirements: Miniforge, PostgreSQL 18 with PostGIS.
