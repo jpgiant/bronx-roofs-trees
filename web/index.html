@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Bronx Roofs &amp; Trees</title>
+    <meta
+      name="description"
+      content="Rooftop sun and tree shade across the Bronx: which roofs could make solar power, where trees cool the streets, and where the two meet."
+    />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Familjen+Grotesk:wght@400;500;600&family=Chivo+Mono:wght@400;600&display=swap"
+    />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="layout">
+      <aside class="panel" id="panel">
+        <div class="grabber" aria-hidden="true"></div>
+        <header class="brand">
+          <img src="favicon.svg" width="36" height="36" alt="" />
+          <h1>Bronx Roofs <span>&amp; Trees</span></h1>
+        </header>
+
+        <form class="search" id="search" role="search" autocomplete="off">
+          <label for="q" class="sr">Find a Bronx address</label>
+          <input
+            id="q"
+            type="search"
+            placeholder="Find a Bronx address"
+            aria-autocomplete="list"
+            aria-controls="hits"
+          />
+          <ul id="hits" class="hits" role="listbox" hidden></ul>
+        </form>
+
+        <div class="tabs" role="tablist" aria-label="Map view">
+          <button type="button" role="tab" id="tab-sun" aria-selected="true">
+            Roofs and trees
+          </button>
+          <button type="button" role="tab" id="tab-hoods" aria-selected="false">
+            Neighbourhoods
+          </button>
+        </div>
+
+        <div class="stats" id="stats">
+          <div>
+            <b class="amber" id="st-gwh">–</b
+            ><span>GWh of rooftop solar a year</span>
+          </div>
+          <div>
+            <b class="mint" id="st-canopy">–</b
+            ><span>of the Bronx under tree canopy</span>
+          </div>
+          <div>
+            <b class="pink" id="st-conflict">–</b
+            ><span>roofs losing a tenth of their sun to trees</span>
+          </div>
+        </div>
+
+        <section class="stops" id="stops">
+          <h2>Places to look</h2>
+          <div class="stop-list" id="stop-list"></div>
+          <p class="stop-text" id="stop-text"></p>
+          <a class="link-3d" id="link-3d" target="_blank" rel="noopener" hidden
+            >View this block in 3D ↗</a
+          >
+        </section>
+
+        <section class="legend" id="legend-sun">
+          <h2>Sun on roofs</h2>
+          <div class="ramp ramp-sun"></div>
+          <div class="ramp-labels"><span>less</span><span>more</span></div>
+          <p class="key group-end">
+            <span class="sw shade"></span>Shade at the time on the dial
+          </p>
+          <h2>Tree canopy</h2>
+          <div class="ramp ramp-tree"></div>
+          <div class="ramp-labels"><span>low</span><span>tall</span></div>
+          <label class="key toggle"
+            ><input type="checkbox" id="canopy-on" checked />Colour the tree
+            canopy</label
+          >
+          <p class="key group-end">
+            <span class="sw tree gone-dash"></span>Tree likely removed since
+            2017
+          </p>
+          <h2>Trees vs solar</h2>
+          <p class="key">
+            <span class="pair"
+              ><span class="sw tree pink-line"></span
+              ><span class="sw roof pink-line"></span></span
+            >Pink outline: a tree shading a sunny roof, and the roof it shades
+          </p>
+        </section>
+
+        <section class="legend" id="legend-hoods" hidden>
+          <div class="h2-row">
+            <h2>Which areas need trees, sun, or both?</h2>
+            <button
+              type="button"
+              class="info-btn"
+              id="groups-info-btn"
+              aria-label="What the groups mean"
+              aria-expanded="false"
+              aria-controls="groups-info"
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 11v6M12 7.5v.5" />
+              </svg>
+            </button>
+          </div>
+          <div class="tip" id="groups-info" role="note" hidden>
+            <dl>
+              <dt style="color: #4ade80">Plant first</dt>
+              <dd>
+                High tree need, less roof sun. New trees here do the most good.
+              </dd>
+              <dt style="color: #d946ef">Coordinate</dt>
+              <dd>
+                High tree need and strong roof sun. Plant trees where they will
+                not shade good roofs.
+              </dd>
+              <dt style="color: #94a3b8">Maintain</dt>
+              <dd>
+                Lower tree need, less roof sun. Look after the trees already
+                there.
+              </dd>
+              <dt style="color: #f59e0b">Solar first</dt>
+              <dd>
+                Lower tree need and strong roof sun. A good place to start with
+                rooftop panels.
+              </dd>
+            </dl>
+            <p>
+              Tree need combines tree cover, heat risk and household income.
+              Each area is compared with the Bronx middle value for tree need
+              and for rooftop solar.
+            </p>
+          </div>
+          <div class="matrix">
+            <span class="axis-y">Tree need ↑</span>
+            <div class="cells" id="matrix"></div>
+            <span class="axis-x">Solar potential →</span>
+          </div>
+          <p class="note" id="matrix-note">
+            Pick a group to highlight it on the map.
+          </p>
+        </section>
+
+        <footer class="foot">
+          <p class="vintage">
+            Heights from 2017 LiDAR · trees checked against 2022 imagery
+          </p>
+          <button type="button" class="about-btn" id="about-open">
+            About and sources
+          </button>
+        </footer>
+      </aside>
+
+      <main class="maps" id="maps">
+        <div id="map-sun" class="map"></div>
+        <div id="map-trees" class="map top"></div>
+
+        <div id="swipe-line" class="swipe-line"></div>
+        <button
+          type="button"
+          id="swipe-handle"
+          class="swipe-handle"
+          aria-label="Drag to compare sun on roofs and tree canopy. Use left and right arrow keys."
+        >
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            aria-hidden="true"
+          >
+            <path d="M9 6l-6 6 6 6M15 6l6 6-6 6" />
+          </svg>
+        </button>
+        <div class="side-label left" id="label-sun">Sun on roofs</div>
+        <div class="side-label right" id="label-trees">Tree canopy</div>
+
+        <div class="dial" id="dial">
+          <svg
+            id="dial-svg"
+            viewBox="0 0 200 200"
+            role="img"
+            aria-label="Sun dial"
+          >
+            <circle cx="100" cy="100" r="84" class="ring" />
+            <path id="dial-day" class="day" />
+            <g id="dial-arm" class="arm">
+              <line x1="100" y1="100" x2="100" y2="16" class="hand" />
+              <circle cx="100" cy="16" r="11" class="sun" />
+            </g>
+            <text
+              x="100"
+              y="98"
+              text-anchor="middle"
+              id="dial-time"
+              class="time"
+            >
+              –
+            </text>
+            <text
+              x="100"
+              y="122"
+              text-anchor="middle"
+              id="dial-date"
+              class="date"
+            >
+              –
+            </text>
+          </svg>
+          <div class="dial-controls">
+            <button
+              type="button"
+              id="play"
+              class="play"
+              aria-label="Play the day"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path id="play-icon" d="M7 5l12 7-12 7z" fill="currentColor" />
+              </svg>
+            </button>
+            <input
+              type="range"
+              id="hour"
+              min="0"
+              max="3"
+              step="1"
+              value="2"
+              aria-label="Time of day"
+            />
+            <span class="dial-chip" id="dial-chip"></span>
+          </div>
+          <div class="season" role="group" aria-label="Day of the year">
+            <button type="button" id="day-jun" aria-pressed="true">
+              21 Jun
+            </button>
+            <button type="button" id="day-dec" aria-pressed="false">
+              21 Dec
+            </button>
+          </div>
+          <p class="dial-note" id="dial-note"></p>
+        </div>
+
+        <button
+          type="button"
+          id="satellite"
+          class="satellite"
+          aria-pressed="false"
+          hidden
+        >
+          Satellite
+        </button>
+
+        <div class="card" id="card" role="dialog" aria-live="polite" hidden>
+          <button
+            type="button"
+            class="card-close"
+            id="card-close"
+            aria-label="Close"
+          >
+            ×
+          </button>
+          <p class="card-kicker" id="card-kicker"></p>
+          <h3 id="card-title"></h3>
+          <dl id="card-rows"></dl>
+          <p class="card-note" id="card-note"></p>
+        </div>
+      </main>
+    </div>
+
+    <dialog class="about" id="about" aria-labelledby="about-title">
+      <button
+        type="button"
+        class="card-close"
+        id="about-close"
+        aria-label="Close"
+      >
+        ×
+      </button>
+      <h2 id="about-title">About this map</h2>
+      <p>
+        Every roof and tree in the Bronx, measured from the air. The map shows
+        how much sun each roof gets in a year, how much of that sun trees take,
+        and where trees are most needed.
+      </p>
+      <p>
+        Roof and tree heights come from a 2017 LiDAR survey flown over the city.
+        Buildings put up since then are shown in grey and were not measured.
+        Solar figures are estimates for typical panels, not a quote for any
+        building.
+      </p>
+      <h3>How it was made</h3>
+      <ul class="sources made">
+        <li>
+          <b>Roofs:</b> about 200,000 roof sections traced from the laser
+          heights, each with its own slope and direction.
+        </li>
+        <li>
+          <b>Sun:</b> a full year of hourly sun traced across every roof
+          section, once with the trees and once without.
+        </li>
+        <li>
+          <b>Trees:</b> more than 260,000 tree crowns outlined from the laser
+          heights.
+        </li>
+        <li>
+          <b>AI tree cover:</b> a deep-learning model (U-Net) learned to spot
+          tree cover in aerial photos, taught by the 2017 laser survey. Its 2017
+          map agrees with the city's own land cover map on about 86% of tree
+          cover.
+        </li>
+        <li>
+          <b>Trees lost:</b> the model was run on 2022 photos and compared crown
+          by crown with 2017. About 6 in 10 trees marked "likely removed" were
+          confirmed gone by eye.
+        </li>
+      </ul>
+      <h3>Sources</h3>
+      <ul class="sources">
+        <li>
+          LiDAR 2017: NOAA Office for Coastal Management, Digital Coast; NYC
+          Office of Technology and Innovation
+        </li>
+        <li>
+          Building footprints, street trees (NYC Parks Forestry), bridges and
+          viaducts (NYC Planimetrics), 2017 land cover: NYC Open Data
+        </li>
+        <li>
+          Aerial imagery: USDA National Agriculture Imagery Program (NAIP), via
+          Microsoft Planetary Computer
+        </li>
+        <li>
+          Weather year for solar: PVGIS, European Commission Joint Research
+          Centre
+        </li>
+        <li>
+          Heat Vulnerability Index 2020: NYC Department of Health and Mental
+          Hygiene
+        </li>
+        <li>
+          Income and population: U.S. Census Bureau, American Community Survey
+          2020–2024; tract boundaries: TIGER/Line
+        </li>
+        <li>
+          Home electricity use: U.S. Energy Information Administration, 2024
+          average New York residential customer (571 kWh a month)
+        </li>
+        <li>Address search: NYC GeoSearch (NYC Planning Labs)</li>
+        <li>Base map: OpenFreeMap, © OpenStreetMap contributors</li>
+        <li>Satellite view: Esri, Maxar, Earthstar Geographics</li>
+      </ul>
+    </dialog>
+
+    <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+    <script src="https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js"></script>
+    <!-- config.js: local, gitignored (template: config.example.js) -->
+    <script src="config.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

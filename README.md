@@ -2,6 +2,8 @@
 
 Rooftop solar potential and tree canopy for the Bronx, New York, from the 2017 NYC topobathymetric LiDAR survey (NOAA Digital Coast copy, COPC).
 
+Live map: https://bronxroofstrees.pages.dev
+
 ## Setup
 
 Requirements: Miniforge, PostgreSQL 18 with PostGIS.
@@ -59,7 +61,7 @@ rooftree ml crowns-tune      # crown rules: picked on val blocks, scored on test
 rooftree ml crown-check      # 50 removed + 50 possible crowns to mark in QGIS; then: --score
 rooftree ml points           # check points to mark in QGIS; then: rooftree ml points --score
 rooftree conflict            # trees shading good solar roofs, tract classes -> results.tract_conflict
-rooftree export              # web files -> data/web (PMTiles, GeoJSON, summary, LiDAR showcase)
+rooftree export              # web files -> data/web (PMTiles, GeoJSON, summary, LiDAR showcase, shade snapshots)
 ```
 
 `grid mosaic --keep-work` keeps the gap-filled DTM/DSM in `data/grid/work`; a later
@@ -548,6 +550,7 @@ so its p-value is optimistic.
 | `bronx.geojson` | borough outline |
 | `summary.json` | headline figures and map bounds |
 | `showcase.copc.laz` | LiDAR points for a 500 m square in Fieldston, Riverdale (source CRS, noise removed) |
+| `shade/shade_<MMDD_HHMM>.pmtiles`, `shade/shade.json` | 8 shade snapshots for the sun dial (step `shade`): 1 m cells, 0 sun / 1 building or terrain shade / 2 tree shade |
 
 Faces and crowns cover zoom 15-16 (simplified 0.25 m), buildings zoom 13-14 (simplified
 1 m); tiles are overzoomed beyond zoom 16. GDAL writes
@@ -560,7 +563,73 @@ First full run (2026-12-10, about 4 min, before the buildings layer): roofs 33.7
 (202,427 faces, 1,323 newer footprints), trees 37.2 MB (262,310 crowns, 1,054 main links),
 canopy 14.5 MB, tracts 0.3 MB, showcase 40.0 MB (5.55 million points from 2 files, 37
 conflict faces inside); about 0.13 GB in all. The full Bronx LiDAR (about 17 GB) stays on
-NOAA's servers; the site links the showcase to the hosted COPC viewer (viewer.copc.io).
+NOAA's servers; the site links the showcase to the hosted COPC viewer Eptium (eptium.com;
+viewer.copc.io now redirects there), which needs `https://eptium.com` in the R2 CORS origins.
+
+Shade snapshots (`rooftree export --only shade`, 23 min, 122 MB): sun position for the
+borough centre (pvlib, America/New_York) on 21 June at 08:00, 11:00, 14:00, 17:00 and
+21 December at 09:00, 11:00, 13:00, 15:00. Each 1 m cell (DSM block maximum) marches
+towards the sun up to 250 m over the DSM and over the DSM with canopy set to ground: shaded
+on both = building or terrain shade, only on the first = tree shade (0.3 m tolerance).
+
+### Web site
+
+Static site in `web/` (no build step): MapLibre GL JS 4.7, PMTiles 3.2, data from R2
+(`r2:eo-portfolio/rooftree`, public r2.dev URL in `web/config.js`).
+
+| File | Content |
+|---|---|
+| `index.html` | layout, legend, sun dial, About and sources dialog |
+| `app.js` | maps, layers, swipe, dial, search, cards, guided stops |
+| `style.css` | dark theme (navy `#060b18`, amber sun, mint canopy, pink conflicts); bottom sheet under 760 px |
+| `config.example.js` | template for `config.js` (gitignored): R2 base URL, basemap style, Esri key |
+| `favicon.svg` | sun dial logo |
+
+Features:
+
+- Two view-synced maps with a swipe: left "Sun on roofs" (tracts, then buildings from
+  zoom 13, roof faces from zoom 15, coloured by kWh), right "Tree canopy" (tract canopy,
+  canopy height raster, crowns, faint building outlines). Drag the line or the handle.
+- Sun dial: 21 June / 21 December, four times each, Play button; shade snapshots crossfade
+  from zoom 13.
+- Pink outline = trees vs solar conflict (pulsing): a crown that shades a good roof
+  (circle in the legend) and the roof it shades (square). Grey dashed crown = likely
+  removed since 2017. Checkbox to hide the canopy colour and see the trees underneath.
+- Neighbourhoods tab: the 2x2 tract classes (Plant first, Coordinate, Maintain, Solar
+  first) with an info tooltip; picking a class dims the others.
+- Address search (NYC GeoSearch, Bronx only) with a pin; click cards for roof sections,
+  buildings, crowns and tracts (kWh a year, share lost to trees, homes powered at the EIA
+  2024 New York average of 571 kWh a month).
+- Guided stops: Whole Bronx, Fieldston (link to the LiDAR showcase in Eptium), Hunts
+  Point, Co-op City, Van Cortlandt Park.
+- Basemap: OpenFreeMap dark (its buildings hidden, roads faded to 40%, hidden over
+  satellite); Esri World Imagery toggle.
+- About dialog: plain-language "How it was made" (including the U-Net canopy model) and
+  all data sources.
+
+Local test:
+
+```
+python -m http.server 8000 -d web
+```
+
+Deploy:
+
+1. Upload `data/web` to R2 (rclone lives in the `corona` env):
+   `conda run --no-capture-output -n corona rclone copy data\web r2:eo-portfolio/rooftree --exclude "work/**" --header-upload "Cache-Control: public, max-age=86400" --progress`
+2. R2 CORS origins: `http://localhost:8000`, `https://bronxroofstrees.pages.dev`,
+   `https://eptium.com`; methods GET and HEAD; `range` allowed; ETag, Content-Length and
+   Content-Range exposed.
+3. Esri API key credential for this site only (Basemaps privilege), referrers
+   `https://bronxroofstrees.pages.dev`, `https://*.bronxroofstrees.pages.dev`,
+   `http://localhost:8000`, `http://127.0.0.1:8000`. Saving new referrers invalidates the
+   key, so each site keeps its own credential.
+4. Cloudflare Pages project `bronxroofstrees`, direct upload of the `web` folder
+   (including `config.js`); later updates via Create deployment.
+
+Known limits: the dial shows 8 fixed moments, not a continuous day; shade uses one sun
+position for the whole borough; heights and crowns are 2017; the 3D view covers one 500 m
+square.
 
 ## Data vintages
 

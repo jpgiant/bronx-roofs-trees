@@ -386,9 +386,36 @@ class Web(BaseModel):
     showcase_lon: float = -73.9020
     showcase_lat: float = 40.8930
     showcase_size_m: float = 500
+    shade_times: list[str] = [
+        "2026-06-21 08:00",
+        "2026-06-21 11:00",
+        "2026-06-21 14:00",
+        "2026-06-21 17:00",
+        "2026-12-21 09:00",
+        "2026-12-21 11:00",
+        "2026-12-21 13:00",
+        "2026-12-21 15:00",
+    ]
+    shade_tz: str = "America/New_York"
+    shade_cell_m: float = 1.0
+    shade_block_m: float = 1000
+    shade_max_dist_m: float = 250
+    shade_relief_m: float = 60
+    shade_tol_m: float = 0.3
+    shade_workers: int = 3
+    shade_minzoom: int = 13
+    shade_maxzoom: int = 16
+    shade_colors: list[str] = ["#1B2547", "#0B3B2E"]
+    shade_alpha: list[int] = [150, 190]
 
     @model_validator(mode="after")
     def _check(self):
+        if not 0 <= self.shade_minzoom <= self.shade_maxzoom <= 22:
+            raise ValueError("need 0 <= shade_minzoom <= shade_maxzoom <= 22")
+        if len(self.shade_colors) != 2 or len(self.shade_alpha) != 2:
+            raise ValueError("shade_colors and shade_alpha need two entries (building, tree)")
+        if min(self.shade_cell_m, self.shade_block_m, self.shade_max_dist_m) <= 0:
+            raise ValueError("shade_cell_m, shade_block_m and shade_max_dist_m must be > 0")
         if not 0 <= self.vector_minzoom <= self.vector_maxzoom <= 22:
             raise ValueError("need 0 <= vector_minzoom <= vector_maxzoom <= 22")
         if not 0 <= self.building_minzoom < self.vector_minzoom:

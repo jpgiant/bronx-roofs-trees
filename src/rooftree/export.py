@@ -8,6 +8,7 @@ tracts.geojson  tract classes and figures
 bronx.geojson   borough outline
 summary.json    headline numbers
 showcase.copc.laz  LiDAR points for one small area (3D viewer)
+shade/          one PNG PMTiles per sun position + shade.json index
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from pathlib import Path
 from rooftree.config import Settings
 from rooftree.grid import bounds_str, grid_dir, log_run
 
-STEPS = ["roofs", "trees", "canopy", "tracts", "summary", "showcase"]
+STEPS = ["roofs", "trees", "canopy", "tracts", "summary", "showcase", "shade"]
 
 # web mercator pixel size at zoom 0 for 256 px tiles
 Z0_RES = 2 * math.pi * 6378137 / 256
@@ -134,18 +135,22 @@ def overview_levels(minzoom: int, maxzoom: int) -> list[int]:
     return [2**k for k in range(1, maxzoom - minzoom + 1)]
 
 
-def color_table(breaks: list[float], colors: list[str]) -> str:
+def color_table(breaks: list[float], colors: list[str], alpha: list[int] | None = None) -> str:
     """gdaldem color-relief table with hard steps; below breaks[0] and nodata transparent.
 
     colors[i] fills breaks[i] up to breaks[i + 1]; the last colour has no upper limit.
+    alpha: opacity per colour (0-255), default opaque.
     """
     if len(breaks) != len(colors):
         raise ValueError("one colour per break")
+    alpha = alpha or [255] * len(colors)
+    if len(alpha) != len(colors):
+        raise ValueError("one alpha per colour")
     rgb = [tuple(int(c.lstrip("#")[k : k + 2], 16) for k in (0, 2, 4)) for c in colors]
     lines = ["nv 0 0 0 0", "0 0 0 0 0", f"{breaks[0] - 0.01:g} 0 0 0 0"]
-    for i, (b, (r, g, bl)) in enumerate(zip(breaks, rgb, strict=True)):
+    for i, (b, (r, g, bl), a) in enumerate(zip(breaks, rgb, alpha, strict=True)):
         top = breaks[i + 1] - 0.01 if i + 1 < len(breaks) else 1000
-        lines += [f"{b:g} {r} {g} {bl} 255", f"{top:g} {r} {g} {bl} 255"]
+        lines += [f"{b:g} {r} {g} {bl} {a}", f"{top:g} {r} {g} {bl} {a}"]
     return "\n".join(lines) + "\n"
 
 
@@ -258,40 +263,45 @@ def step_trees(cfg: Settings, eng, out: Path) -> dict:
     return {"crowns": len(crowns), "links": len(links), "mb": round(dst.stat().st_size / 1e6, 1)}
 
 
-def step_canopy(cfg: Settings, eng, out: Path) -> dict:
-    """CHM -> web mercator at canopy_maxzoom (max height per cell) -> coloured PNG tiles."""
+def raster_pmtiles(
+    src: Path,
+    dst: Path,
+    table_text: str,
+    resample: str,
+    minzoom: int,
+    maxzoom: int,
+    name: str,
+    work: Path,
+    keep: bool,
+) -> None:
+    """Single-band raster -> web mercator at maxzoom -> colour table -> PNG PMTiles."""
     from osgeo import gdal
 
     gdal.UseExceptions()
-    w = cfg.web
-    chm = grid_dir(cfg) / "bronx_chm.tif"
-    if not chm.exists():
-        raise RuntimeError(f"{chm} missing; run `rooftree grid mosaic`")
     try:
         from pmtiles.convert import mbtiles_to_pmtiles
     except ImportError as e:
-        raise RuntimeError("canopy tiles need the pmtiles package: pip install pmtiles") from e
+        raise RuntimeError("raster tiles need the pmtiles package: pip install pmtiles") from e
 
-    work = out / "work"
-    work.mkdir(exist_ok=True)
-    merc, rgba, table = work / "chm_3857.tif", work / "chm_rgba.tif", work / "chm_colors.txt"
-    mbt, dst = work / "canopy.mbtiles", out / "canopy.pmtiles"
+    work.mkdir(parents=True, exist_ok=True)
+    stem = dst.stem
+    merc, rgba = work / f"{stem}_3857.tif", work / f"{stem}_rgba.tif"
+    table, mbt = work / f"{stem}_colors.txt", work / f"{stem}.mbtiles"
     for p in (merc, rgba, mbt, dst):
         p.unlink(missing_ok=True)
 
-    res = zoom_res(w.canopy_maxzoom)
-    # max keeps thin crowns visible at the coarser web cell
+    res = zoom_res(maxzoom)
     gdal.Warp(
         str(merc),
-        str(chm),
+        str(src),
         dstSRS="EPSG:3857",
         xRes=res,
         yRes=res,
         targetAlignedPixels=True,
-        resampleAlg="max",
+        resampleAlg=resample,
         creationOptions=["COMPRESS=DEFLATE", "TILED=YES", "BIGTIFF=IF_SAFER"],
     )
-    table.write_text(color_table(w.canopy_breaks_m, w.canopy_colors), encoding="ascii")
+    table.write_text(table_text, encoding="ascii")
     gdal.DEMProcessing(
         str(rgba),
         str(merc),
@@ -304,16 +314,70 @@ def step_canopy(cfg: Settings, eng, out: Path) -> dict:
         str(mbt),
         str(rgba),
         format="MBTiles",
-        creationOptions=["TILE_FORMAT=PNG", "NAME=Bronx canopy height", "RESAMPLING=NEAREST"],
+        creationOptions=["TILE_FORMAT=PNG", f"NAME={name}", "RESAMPLING=NEAREST"],
     )
     ds = gdal.Open(str(mbt), gdal.GA_Update)
-    ds.BuildOverviews("AVERAGE", overview_levels(w.canopy_minzoom, w.canopy_maxzoom))
+    ds.BuildOverviews("AVERAGE", overview_levels(minzoom, maxzoom))
     ds = None
-    mbtiles_to_pmtiles(str(mbt), str(dst), w.canopy_maxzoom)
-    if not w.keep_work:
-        for p in (merc, rgba, mbt):
+    mbtiles_to_pmtiles(str(mbt), str(dst), maxzoom)
+    if not keep:
+        for p in (merc, rgba, mbt, table):
             p.unlink(missing_ok=True)
+
+
+def step_canopy(cfg: Settings, eng, out: Path) -> dict:
+    """CHM -> coloured PNG tiles; max resampling keeps thin crowns at the web cell."""
+    w = cfg.web
+    chm = grid_dir(cfg) / "bronx_chm.tif"
+    if not chm.exists():
+        raise RuntimeError(f"{chm} missing; run `rooftree grid mosaic`")
+    dst = out / "canopy.pmtiles"
+    raster_pmtiles(
+        chm,
+        dst,
+        color_table(w.canopy_breaks_m, w.canopy_colors),
+        "max",
+        w.canopy_minzoom,
+        w.canopy_maxzoom,
+        "Bronx canopy height",
+        out / "work",
+        w.keep_work,
+    )
     return {"mb": round(dst.stat().st_size / 1e6, 1)}
+
+
+def step_shade(cfg: Settings, eng, out: Path) -> dict:
+    """Shade class rasters per sun position -> PNG PMTiles + shade.json for the sun dial."""
+    from rooftree.shade import BUILDING, TREE, make_shade
+
+    w = cfg.web
+    sdir = out / "shade"
+    sdir.mkdir(exist_ok=True)
+    snaps = make_shade(cfg, eng, out)
+    table = color_table([BUILDING, TREE], w.shade_colors, w.shade_alpha)
+    total = 0.0
+    for s in snaps:
+        dst = sdir / f"shade_{s['id']}.pmtiles"
+        raster_pmtiles(
+            Path(s.pop("tif")),
+            dst,
+            table,
+            "mode",
+            w.shade_minzoom,
+            w.shade_maxzoom,
+            f"Bronx shade {s['date']} {s['time']}",
+            out / "work",
+            w.keep_work,
+        )
+        s["file"] = f"shade/{dst.name}"
+        total += dst.stat().st_size / 1e6
+        print(f"  {dst.name}: {dst.stat().st_size / 1e6:.1f} MB")
+    if not w.keep_work:
+        for s in snaps:
+            (out / "work" / f"shade_{s['id']}.tif").unlink(missing_ok=True)
+    index = {"tz": w.shade_tz, "minzoom": w.shade_minzoom, "snapshots": snaps}
+    (sdir / "shade.json").write_text(json.dumps(index, indent=1), encoding="utf-8")
+    return {"snapshots": len(snaps), "mb": round(total, 1)}
 
 
 def step_tracts(cfg: Settings, eng, out: Path) -> dict:
@@ -433,6 +497,7 @@ STEP_FUNCS = {
     "tracts": step_tracts,
     "summary": step_summary,
     "showcase": step_showcase,
+    "shade": step_shade,
 }
 
 

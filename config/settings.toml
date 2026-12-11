@@ -193,11 +193,27 @@ building_simplify_m = 1.0
 canopy_minzoom    = 11
 canopy_maxzoom    = 16    # canopy cell about 1.8 m at the Bronx
 canopy_breaks_m   = [2, 10, 20, 30]  # canopy height classes (m)
-canopy_colors     = ["#b7e4a7", "#74c476", "#31a354", "#006d2c"]
-keep_work         = false # keep the intermediate canopy rasters in data/web/work
+canopy_colors     = ["#a7f3d0", "#34d399", "#059669", "#065f46"]
+keep_work         = false # keep the intermediate rasters in data/web/work
 showcase_lon      = -73.9020  # 3D LiDAR clip centre (Fieldston, Riverdale)
 showcase_lat      = 40.8930
 showcase_size_m   = 500   # side of the square clip
+# sun dial: shade snapshots, local time
+shade_times = [
+  "2026-06-21 08:00", "2026-06-21 11:00", "2026-06-21 14:00", "2026-06-21 17:00",
+  "2026-12-21 09:00", "2026-12-21 11:00", "2026-12-21 13:00", "2026-12-21 15:00",
+]
+shade_tz          = "America/New_York"
+shade_cell_m      = 1.0    # shade grid (DSM block maximum)
+shade_block_m     = 1000   # processing block, padded by the shadow reach
+shade_max_dist_m  = 250    # longest shadow traced
+shade_relief_m    = 60     # tallest obstacle assumed when limiting the reach
+shade_tol_m       = 0.3    # height margin against roof and surface noise
+shade_workers     = 3      # snapshots in parallel
+shade_minzoom     = 13
+shade_maxzoom     = 16
+shade_colors      = ["#1b2547", "#0b3b2e"]  # building or terrain shade, tree shade
+shade_alpha       = [150, 190]
 
 [paths]
 data_dir = "data"         # relative to the repo root, or an absolute path

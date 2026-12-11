@@ -17,3 +17,5 @@ __pycache__/
 *.gpkg
 *.pt
 qgis/
+# site config with the Esri key
+web/config.js

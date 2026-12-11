@@ -24,7 +24,7 @@ INGEST_STEPS = [
     "landcover",
     "canopy2021",
 ]
-EXPORT_STEPS = ["roofs", "trees", "canopy", "tracts", "summary", "showcase"]
+EXPORT_STEPS = ["roofs", "trees", "canopy", "tracts", "summary", "showcase", "shade"]
 
 
 def _conn_error(e: Exception) -> int:
