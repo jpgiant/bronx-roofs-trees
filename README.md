@@ -9,60 +9,51 @@ Live map: https://bronxroofstrees.pages.dev
 ## System design
 
 ```mermaid
-flowchart LR
-    subgraph Sources
-        NOAA[NOAA Digital Coast<br/>2017 LiDAR, COPC on S3]
-        NYC[NYC Open Data<br/>footprints, street trees,<br/>structures, land cover 2017]
-        CEN[Census ACS + TIGER,<br/>NYC HVI 2020]
-        PV[PVGIS TMY weather]
-        NAIP[NAIP 2017 + 2022<br/>Planetary Computer STAC]
-        TNC[TNC 2021 land cover<br/>reference, checks only]
-    end
-    subgraph Rasters["Rasters, data/"]
-        LAZ[(284 COPC tiles<br/>17 GB)]
-        GRID[(DTM, DSM, nDSM, CHM<br/>0.5 m COG)]
-        ML[(NAIP mosaics, labels,<br/>canopy 2017 + 2022)]
-    end
-    subgraph GPU["Laptop GPU"]
-        UNET[U-Net, ResNet-34<br/>PyTorch + smp]
-    end
-    subgraph PostGIS["PostgreSQL 18 + PostGIS"]
-        RAW[(raw: inputs)]
-        GEOM[(geom: roof faces,<br/>treetops, crowns)]
-        RES[(results: solar, tracts,<br/>crown change, conflict)]
-    end
-    subgraph Outputs
-        WEB[data/web: PMTiles,<br/>GeoJSON, COPC clip,<br/>shade snapshots]
-        R2[Cloudflare R2]
-        SITE[MapLibre site on<br/>Cloudflare Pages]
-        EPT[Eptium 3D viewer]
-        QGIS[QGIS checks]
-    end
-    NOAA -->|rooftree lidar| LAZ
-    NYC & CEN & PV -->|rooftree ingest| RAW
-    LAZ -->|rooftree grid<br/>PDAL| GRID
-    GRID & RAW -->|rooftree roofs<br/>RANSAC, Open3D| GEOM
-    GEOM -->|rooftree solar<br/>pvlib, horizons| RES
-    GRID -->|rooftree trees<br/>watershed| GEOM
-    NAIP -->|rooftree ml naip| ML
-    GRID -->|ml labels| ML
-    ML -->|ml train| UNET
-    UNET -->|ml predict| ML
-    ML & GEOM -->|ml crowns| RES
-    TNC -.->|ml ref| RES
-    RES -->|rooftree conflict| RES
-    RES & GRID & LAZ -->|rooftree export| WEB
-    RES --> QGIS
-    WEB -->|rclone| R2
-    R2 --> SITE
-    R2 --> EPT
-    SITE -->|3D link| EPT
+flowchart TB
+    SRC["<b>Sources</b><br/>NOAA 2017 LiDAR, COPC on S3<br/>NYC Open Data: footprints, street trees, structures, land cover<br/>Census ACS + TIGER, NYC HVI 2020, PVGIS TMY"]
+    NAIP["<b>NAIP 2017 + 2022</b><br/>Planetary Computer STAC"]
+
+    ING["<b>rooftree ingest, lidar</b><br/>PostGIS raw schema, 284 COPC tiles"]
+    GRID["<b>rooftree grid</b> (PDAL)<br/>DTM, DSM, nDSM, CHM, 0.5 m COG"]
+
+    ROOF["<b>rooftree roofs</b><br/>RANSAC roof faces, Open3D"]
+    TREE["<b>rooftree trees</b><br/>watershed crowns, tract equity"]
+    UNET["<b>rooftree ml</b><br/>U-Net, ResNet-34, laptop GPU<br/>canopy 2017 + 2022"]
+
+    SOLAR["<b>rooftree solar</b><br/>pvlib, horizons with and without trees"]
+    CROWN["<b>ml crowns</b><br/>trees likely removed since 2017"]
+
+    CONF["<b>rooftree conflict</b><br/>trees shading good roofs, 2x2 tract classes"]
+    EXP["<b>rooftree export</b><br/>PMTiles, GeoJSON, COPC clip, shade snapshots"]
+    R2[("Cloudflare R2")]
+    SITE["<b>MapLibre site</b><br/>Cloudflare Pages"]
+    EPT["<b>Eptium</b><br/>3D LiDAR viewer"]
+
+    SRC --> ING --> GRID
+    GRID --> ROOF & TREE & UNET
+    NAIP --> UNET
+    ROOF --> SOLAR
+    TREE --> CROWN
+    UNET --> CROWN
+    SOLAR & TREE & CROWN --> CONF
+    CONF --> EXP
+    EXP -->|rclone| R2
+    R2 --> SITE & EPT
+
+    classDef src fill:#e0f2fe,stroke:#0369a1,color:#0c4a6e
+    classDef step fill:#f1f5f9,stroke:#475569,color:#0f172a
+    classDef ai fill:#ede9fe,stroke:#6d28d9,color:#2e1065
+    classDef out fill:#dcfce7,stroke:#15803d,color:#14532d
+    class SRC,NAIP src
+    class ING,GRID,ROOF,TREE,SOLAR,CONF,EXP step
+    class UNET,CROWN ai
+    class R2,SITE,EPT out
 ```
 
-LiDAR becomes surface rasters (DTM, DSM, CHM); roof faces, solar, crowns and tract figures
-live in PostGIS; a U-Net trained on 2017 aerial imagery with LiDAR labels maps canopy in
-2017 and 2022 for the per-crown change; `rooftree export` turns the results into static
-files served from R2 to the site. Each step is described in the sections below.
+Blue: inputs. Grey: pipeline steps (`rooftree` commands), all results in PostgreSQL +
+PostGIS (`raw`, `geom`, `results`) and rasters in `data/`. Purple: the GeoAI part, a U-Net
+trained on 2017 aerial imagery with LiDAR labels, used for canopy in 2017 and 2022 and the
+per-crown change. Green: what is published. Each step is described in the sections below.
 
 ## Setup
 
