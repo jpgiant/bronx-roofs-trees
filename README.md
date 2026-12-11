@@ -18,7 +18,7 @@ flowchart TB
 
     ROOF["<b>rooftree roofs</b><br/>RANSAC roof faces, Open3D"]
     TREE["<b>rooftree trees</b><br/>watershed crowns, tract equity"]
-    UNET["<b>rooftree ml</b><br/>U-Net, ResNet-34, laptop GPU<br/>canopy 2017 + 2022"]
+    UNET["<b>rooftree ml</b><br/>U-Net, ResNet-34, local GPU<br/>canopy 2017 + 2022"]
 
     SOLAR["<b>rooftree solar</b><br/>pvlib, horizons with and without trees"]
     CROWN["<b>ml crowns</b><br/>trees likely removed since 2017"]
@@ -345,7 +345,7 @@ mean and std of the train blocks.
   (28.1% canopy); an unbiased total matters for any later comparison between years.
   NDVI (baseline) uses the same rule. Scores are then computed once on test blocks.
 
-Results (RTX 3050 Laptop 4 GB, 40 epochs in 33.0 min; prediction 0.5 min per year):
+Results (RTX 3050 4 GB GPU, 40 epochs in 33.0 min; prediction 0.5 min per year):
 
 ```mermaid
 xychart-beta
